@@ -39,6 +39,77 @@ function Cell({
   );
 }
 
+function StoreTotals({
+  result,
+  storeName,
+}: {
+  result: Comparison;
+  storeName: Record<Chain, string | undefined>;
+}) {
+  const { stores, cheaper, savingsCents } = result.comparison;
+  return (
+    <div className="cmp-totals">
+      {stores.map((s) => (
+        <section
+          key={s.retailer}
+          className={s.retailer === cheaper ? 'cmp-total cheaper' : 'cmp-total'}
+          aria-label={`${CHAIN_NAME[s.retailer]} total`}
+        >
+          <header>
+            <h3>{CHAIN_NAME[s.retailer]}</h3>
+            {s.retailer === cheaper && (
+              <span className="badge high">Saves {money(savingsCents)}</span>
+            )}
+          </header>
+          <small className="muted">{storeName[s.retailer] ?? `Store ${s.locationId}`}</small>
+          <b className="num">{money(s.totalCents)}</b>
+          {s.missing.length > 0 && (
+            <small className="muted">{plural(s.missing.length, 'item')} not found</small>
+          )}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function ItemTable({ result }: { result: Comparison }) {
+  const counted = new Set(result.comparison.compared);
+  const kroger = new Map(result.lines.kroger.map((l) => [l.need.key, l]));
+  const walmart = new Map(result.lines.walmart.map((l) => [l.need.key, l]));
+  return (
+    <table className="cmp-table">
+      <thead>
+        <tr>
+          <th scope="col">Item</th>
+          <th scope="col">Kroger</th>
+          <th scope="col">Walmart</th>
+        </tr>
+      </thead>
+      <tbody>
+        {result.lines.kroger.map(({ need }) => {
+          const k = kroger.get(need.key);
+          const w = walmart.get(need.key);
+          const kCost = lineCost(k);
+          const wCost = lineCost(w);
+          const both = kCost !== null && wCost !== null;
+          const inTotals = counted.has(need.key);
+          return (
+            <tr
+              key={need.key}
+              className={inTotals ? undefined : 'off'}
+              title={inTotals ? undefined : 'Not in totals'}
+            >
+              <th scope="row">{titleCase(need.name)}</th>
+              <Cell line={k} cost={kCost} lower={both && kCost < wCost} />
+              <Cell line={w} cost={wCost} lower={both && wCost < kCost} />
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 export function Compare({
   cart,
   compare,
@@ -48,21 +119,18 @@ export function Compare({
   compare: CompareState;
   result: Comparison;
 }) {
-  const { stores, compared, cheaper, savingsCents } = result.comparison;
+  const { compared, cheaper } = result.comparison;
   const storeName: Record<Chain, string | undefined> = {
     kroger: cart.store?.name,
     walmart: compare.walmartStore?.name,
   };
-  const counted = new Set(compared);
-  const kroger = new Map(result.lines.kroger.map((l) => [l.need.key, l]));
-  const walmart = new Map(result.lines.walmart.map((l) => [l.need.key, l]));
+  const krogerPrimary = cheaper !== 'walmart';
 
   const shopKroger = () => {
     compare.setActive(false);
     cart.setRetailer('kroger');
     void cart.build('kroger');
   };
-  const krogerPrimary = cheaper !== 'walmart';
 
   return (
     <div className="main">
@@ -93,59 +161,8 @@ export function Compare({
           )}
         </div>
       </header>
-
-      <div className="cmp-totals">
-        {stores.map((s) => (
-          <section
-            key={s.retailer}
-            className={s.retailer === cheaper ? 'cmp-total cheaper' : 'cmp-total'}
-            aria-label={`${CHAIN_NAME[s.retailer]} total`}
-          >
-            <header>
-              <h3>{CHAIN_NAME[s.retailer]}</h3>
-              {s.retailer === cheaper && (
-                <span className="badge high">Saves {money(savingsCents)}</span>
-              )}
-            </header>
-            <small className="muted">{storeName[s.retailer] ?? `Store ${s.locationId}`}</small>
-            <b className="num">{money(s.totalCents)}</b>
-            {s.missing.length > 0 && (
-              <small className="muted">{plural(s.missing.length, 'item')} not found</small>
-            )}
-          </section>
-        ))}
-      </div>
-
-      <table className="cmp-table">
-        <thead>
-          <tr>
-            <th scope="col">Item</th>
-            <th scope="col">Kroger</th>
-            <th scope="col">Walmart</th>
-          </tr>
-        </thead>
-        <tbody>
-          {result.lines.kroger.map(({ need }) => {
-            const k = kroger.get(need.key);
-            const w = walmart.get(need.key);
-            const kCost = lineCost(k);
-            const wCost = lineCost(w);
-            const both = kCost !== null && wCost !== null;
-            const inTotals = counted.has(need.key);
-            return (
-              <tr
-                key={need.key}
-                className={inTotals ? undefined : 'off'}
-                title={inTotals ? undefined : 'Not in totals'}
-              >
-                <th scope="row">{titleCase(need.name)}</th>
-                <Cell line={k} cost={kCost} lower={both && kCost < wCost} />
-                <Cell line={w} cost={wCost} lower={both && wCost < kCost} />
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <StoreTotals result={result} storeName={storeName} />
+      <ItemTable result={result} />
     </div>
   );
 }
