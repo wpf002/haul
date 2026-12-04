@@ -36,6 +36,9 @@ const IDENTITY_SHIFTERS = [
  */
 const UNREQUESTED_VARIETIES = ['red', 'sweet', 'purple', 'vidalia'];
 const VARIETY_STEP = 0.04;
+/** Name match outweighs size fit; preferences and price only break near-ties. */
+const NAME_WEIGHT = 0.55;
+const SIZE_WEIGHT = 0.3;
 const PHRASE_BONUS = 0.05;
 const SHIFT_STEP = 0.18;
 const COMBO_RE = /([a-z]+)\s+(?:and|&|with)\s+([a-z]+)/g;
@@ -110,7 +113,7 @@ export function scoreCandidate(need: ShoppingNeed, product: RetailProduct, pantr
   const unitPrice = lineCostCents(product, plan.packs);
   const priceBonus = cheapestUnitPrice && unitPrice ? 0.05 * (cheapestUnitPrice / unitPrice) : 0;
 
-  const score = 0.55 * nameScore + 0.3 * sizeScore + phraseBonus + prefBonus + priceBonus - shiftPenalty - varietyPenalty;
+  const score = NAME_WEIGHT * nameScore + SIZE_WEIGHT * sizeScore + phraseBonus + prefBonus + priceBonus - shiftPenalty - varietyPenalty;
   return {
     product,
     score: Math.round(score * 1000) / 1000,
