@@ -21,6 +21,8 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_ITEMS_PER_LOOKUP = 20;
 const DEFAULT_LIMIT = 12;
 const MIN_TERM_LENGTH = 3;
+/** Matches the Kroger store list length. */
+const DEFAULT_STORE_LIMIT = 5;
 
 const WalmartItem = z.object({
   itemId: z.number().int(),
@@ -177,10 +179,11 @@ export class WalmartCatalog implements CatalogAdapter {
     });
   }
 
-  async stores(zipCode: string): Promise<WalmartStore[]> {
+  /** Nearest first, as Walmart returns them. */
+  async stores(zipCode: string, limit = DEFAULT_STORE_LIMIT): Promise<WalmartStore[]> {
     if (!/^\d{5}$/.test(zipCode)) throw new RetailerError('walmart', 400, 'zip must be 5 digits');
     const rows = await this.get('/stores', { zip: zipCode }, StoresResponse);
-    return rows.map((s) => ({
+    return rows.slice(0, limit).map((s) => ({
       locationId: String(s.no),
       name: s.name,
       address: {

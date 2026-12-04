@@ -114,7 +114,7 @@ The browser only talks to web. Web proxies `/api/*` to `API_ORIGIN` (the api's p
 | Recipe import fallback (page text, LLM) | Built. LLM step needs `ANTHROPIC_API_KEY` |
 | Kroger OAuth, search, cart | Built, tested against mocked responses. Needs a live run with your developer app |
 | Instacart handoff | Built, tested against mocked responses. Needs a dev key |
-| Walmart catalog and Kroger vs Walmart compare | API built, live-tested with signed calls. Prices come from `/items` with `storeId`; `/search` ignores the store. Cart link `affil.walmart.com/cart/addToCart?items=id\|qty,...` adds every item. No web UI yet |
+| Walmart catalog and Kroger vs Walmart compare | API built, live-tested with signed calls. Prices come from `/items` with `storeId`; `/search` ignores the store. Cart link `affil.walmart.com/cart/addToCart?items=id\|qty,...` adds every item. Web: Shop At > Compare |
 | Cart and review UI | Built: multi-recipe, aisles, swaps, pack math, totals, light and dark, mobile |
 | Pantry UI | Built |
 | Demo mode | Built. `pnpm demo` |

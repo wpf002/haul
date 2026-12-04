@@ -205,6 +205,18 @@ describe('walmart catalog', () => {
     expect(calls[0]!.url.searchParams.get('zip')).toBe('45202');
     await expect(catalog.stores('4520')).rejects.toBeInstanceOf(RetailerError);
   });
+
+  it('keeps the nearest five stores', async () => {
+    const rows = Array.from({ length: 8 }, (_, i) => ({ no: i + 1, name: `Store ${i + 1}` }));
+    const { catalog } = fakeWalmart(() => json(rows));
+    expect((await catalog.stores('45202')).map((s) => s.locationId)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+    ]);
+  });
 });
 
 describe('walmart cart link', () => {

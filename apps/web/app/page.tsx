@@ -1,6 +1,7 @@
 'use client';
 
 import { CartBar } from './components/CartBar';
+import { Compare } from './components/Compare';
 import { Composer } from './components/Composer';
 import { Done } from './components/Done';
 import { Ingredients } from './components/Ingredients';
@@ -8,9 +9,12 @@ import { Rail } from './components/Rail';
 import { Review } from './components/Review';
 import { SAMPLES } from './lib/samples';
 import { useCart } from './lib/useCart';
+import { useCompare } from './lib/useCompare';
 
 export default function CartPage() {
   const cart = useCart();
+  const compare = useCompare(cart);
+  const comparing = compare.active && (cart.config?.walmart ?? false);
 
   if (!cart.hydrated) return <div className="workspace"><div className="skeleton" /><div className="skeleton" /></div>;
 
@@ -40,18 +44,20 @@ export default function CartPage() {
   return (
     <>
       <div className="workspace">
-        <Rail cart={cart} />
-        {cart.busy === 'build' ? (
+        <Rail cart={cart} compare={compare} />
+        {cart.busy === 'build' || (comparing && compare.busy) ? (
           <div className="main" aria-busy="true">
             {[0, 1, 2, 3].map((i) => <div className="skeleton" key={i} />)}
           </div>
+        ) : comparing ? (
+          compare.result ? <Compare cart={cart} compare={compare} result={compare.result} /> : <Ingredients cart={cart} />
         ) : cart.review ? (
           <Review cart={cart} review={cart.review} />
         ) : (
           <Ingredients cart={cart} />
         )}
       </div>
-      {cart.review && <CartBar cart={cart} review={cart.review} />}
+      {!comparing && cart.review && <CartBar cart={cart} review={cart.review} />}
     </>
   );
 }

@@ -27,7 +27,7 @@ async function call<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, path: string
   return parsed.data;
 }
 
-export const Config = z.object({ demo: z.boolean(), instacart: z.boolean(), readsAnyPage: z.boolean() });
+export const Config = z.object({ demo: z.boolean(), instacart: z.boolean(), walmart: z.boolean().default(false), readsAnyPage: z.boolean() });
 export type Config = z.infer<typeof Config>;
 
 export const Store = z.object({
@@ -60,6 +60,20 @@ const KrogerAdded = z.object({ added: z.number(), checkoutUrl: z.string().url(),
 const InstacartList = z.object({ url: z.string().url(), demo: z.boolean().optional() });
 const Connected = z.object({ connected: z.boolean() });
 
+const StoreTotal = z.object({ retailer: z.enum(['kroger', 'walmart']), locationId: z.string(), totalCents: z.number(), missing: z.array(z.string()) });
+export const Comparison = z.object({
+  comparison: z.object({
+    stores: z.array(StoreTotal),
+    compared: z.array(z.string()),
+    cheaper: z.enum(['kroger', 'walmart']).nullable(),
+    savingsCents: z.number(),
+  }),
+  lines: z.object({ kroger: z.array(BasketLine), walmart: z.array(BasketLine) }),
+  walmartCartUrl: z.string().url().nullable(),
+  excluded: z.array(Excluded),
+});
+export type Comparison = z.infer<typeof Comparison>;
+
 const json = (body: unknown) => JSON.stringify(body);
 
 export interface BasketRequest {
@@ -70,10 +84,19 @@ export interface BasketRequest {
   locationId?: string;
 }
 
+export interface CompareRequest {
+  recipes: BasketRequest['recipes'];
+  have: string[];
+  krogerLocationId: string;
+  walmartStoreId: string;
+}
+
 export const api = {
   config: () => call(Config, '/config'),
   importRecipe: (input: { url: string } | { text: string }) => call(ParsedRecipe, '/recipes/import', { method: 'POST', body: json(input) }),
   stores: (zip: string) => call(z.array(Store), `/kroger/locations?zip=${encodeURIComponent(zip)}`),
+  walmartStores: (zip: string) => call(z.array(Store), `/walmart/stores?zip=${encodeURIComponent(zip)}`),
+  compare: (body: CompareRequest) => call(Comparison, '/compare', { method: 'POST', body: json(body) }),
   krogerStatus: () => call(Connected, '/auth/kroger/status'),
   disconnectKroger: () => call(Connected, '/auth/kroger', { method: 'DELETE' }),
   krogerConnectUrl: (returnTo: string) => `${API}/auth/kroger/start?returnTo=${encodeURIComponent(returnTo)}`,

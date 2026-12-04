@@ -38,6 +38,8 @@ function rowFor(line: BasketLine, retailer: Retailer): Row {
   return { line, on, choiceId: line.pick?.productId ?? null, packs: line.packs };
 }
 
+export const recipeInputs = (recipes: HaulRecipe[]) => recipes.map((r) => ({ recipe: r.recipe, servings: r.servings ?? undefined }));
+
 export function lineTotal(row: Row): number {
   const price = priceOf(choiceOf(row));
   return row.on && price !== null ? price * row.packs : 0;
@@ -160,17 +162,17 @@ export function useCart() {
 
   const locationId = store?.locationId ?? pantry?.krogerLocationId ?? null;
 
-  const build = () =>
+  const build = (target: Retailer = retailer) =>
     run('build', async () => {
       const titles = recipes.map((r) => r.recipe.title).filter((t): t is string => !!t);
       const res = await api.buildBasket({
         title: titles.join(' + ').slice(0, 120) || 'Haul',
-        recipes: recipes.map((r) => ({ recipe: r.recipe, servings: r.servings ?? undefined })),
+        recipes: recipeInputs(recipes),
         have: [...have],
-        retailer,
-        locationId: retailer === 'kroger' ? (locationId ?? undefined) : undefined,
+        retailer: target,
+        locationId: target === 'kroger' ? (locationId ?? undefined) : undefined,
       });
-      setReview({ draftId: res.draftId, retailer, excluded: res.excluded, rows: res.lines.map((l) => rowFor(l, retailer)) });
+      setReview({ draftId: res.draftId, retailer: target, excluded: res.excluded, rows: res.lines.map((l) => rowFor(l, target)) });
       setSent(null);
     });
 

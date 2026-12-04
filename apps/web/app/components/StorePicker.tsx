@@ -14,9 +14,14 @@ interface Props {
   selectedId: string | null;
   selectedName?: string | null;
   onPick: (s: Store) => void;
+  /** Which chain's stores to search. Kroger unless given. */
+  find?: (zip: string) => Promise<Store[]>;
+  /** Unique per page, since two pickers can share a screen. */
+  inputId?: string;
+  zipLabel?: string;
 }
 
-export function StorePicker({ selectedId, selectedName, onPick }: Props) {
+export function StorePicker({ selectedId, selectedName, onPick, find = api.stores, inputId = 'zip', zipLabel = 'ZIP code' }: Props) {
   const [zip, setZip] = useState('');
   const [stores, setStores] = useState<Store[] | null>(null);
   const [open, setOpen] = useState(!selectedId);
@@ -28,7 +33,7 @@ export function StorePicker({ selectedId, selectedName, onPick }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const found = await api.stores(zip);
+      const found = await find(zip);
       setStores(found);
       if (found.length === 0) setError('No stores near that ZIP');
     } catch (e) {
@@ -58,11 +63,11 @@ export function StorePicker({ selectedId, selectedName, onPick }: Props) {
           void search();
         }}
       >
-        <label className="sr-only" htmlFor="zip">
-          ZIP code
+        <label className="sr-only" htmlFor={inputId}>
+          {zipLabel}
         </label>
         <input
-          id="zip"
+          id={inputId}
           className="input"
           inputMode="numeric"
           maxLength={5}
