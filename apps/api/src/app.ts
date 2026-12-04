@@ -5,8 +5,8 @@ import rateLimit from '@fastify/rate-limit';
 import { DEFAULT_PANTRY, ParsedRecipe } from '@haul/core';
 import { ClaudeRecipeExtractor, fetchRecipe, parseRecipeText, recipeFromPage, type RecipeExtractor } from '@haul/recipe-parser';
 import { DEMO_CATALOG, DEMO_STORES } from '@haul/resolver/demo';
-import { AnthropicReranker, buildNeeds, resolveBasket, unresolvedLine } from '@haul/resolver';
-import { type CatalogAdapter, createPkce, FixtureCatalog, InstacartClient, KrogerClient, RetailerError } from '@haul/retailers';
+import { AnthropicReranker, buildNeeds, compareBaskets, resolveBasket, unresolvedLine } from '@haul/resolver';
+import { type CatalogAdapter, createPkce, FixtureCatalog, InstacartClient, KrogerClient, RetailerError, WalmartCatalog, walmartCartUrl } from '@haul/retailers';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { TokenBox } from './lib/crypto';
@@ -20,6 +20,8 @@ export interface AppDeps {
   store: Store;
   kroger?: KrogerClient;
   instacart?: InstacartClient | null;
+  /** null when the WALMART_ vars aren't set. */
+  walmart?: WalmartCatalog | null;
   /** Tests and evals swap in a fixture catalog. */
   catalog?: CatalogAdapter;
   /** Skip DNS in tests. */
@@ -39,14 +41,28 @@ const ImportBody = z.union([
   z.object({ text: z.string().min(3).max(20_000) }),
 ]);
 
-const BasketBody = z.object({
-  title: z.string().max(120).default('Haul list'),
+const RecipesInput = {
   recipes: z.array(z.object({ recipe: ParsedRecipe, servings: z.number().int().min(1).max(50).optional() })).min(1).max(MAX_RECIPES),
   have: z.array(z.string().max(80)).max(100).default([]),
   includeOptional: z.boolean().default(false),
+};
+const KrogerLocationId = z.string().regex(/^[0-9A-Za-z]{6,12}$/);
+const WalmartStoreId = z.string().regex(/^\d{1,6}$/);
+
+const BasketBody = z.object({
+  title: z.string().max(120).default('Haul list'),
+  ...RecipesInput,
   retailer: z.enum(['kroger', 'instacart']),
-  locationId: z.string().regex(/^[0-9A-Za-z]{6,12}$/).optional(),
+  locationId: KrogerLocationId.optional(),
 });
+
+const CompareBody = z
+  .object({
+    ...RecipesInput,
+    krogerLocationId: KrogerLocationId.optional(),
+    walmartStoreId: WalmartStoreId,
+  })
+  .strict();
 
 const KrogerConfirmBody = z.object({
   modality: z.enum(['PICKUP', 'DELIVERY']).default('PICKUP'),
@@ -62,7 +78,7 @@ const PantryBody = z.object({
   preferStoreBrand: z.boolean(),
   preferOrganic: z.boolean(),
   brandPrefs: z.record(z.string().max(60), z.string().max(60)),
-  krogerLocationId: z.string().regex(/^[0-9A-Za-z]{6,12}$/).nullable(),
+  krogerLocationId: KrogerLocationId.nullable(),
   modality: z.enum(['PICKUP', 'DELIVERY']),
 });
 
@@ -80,6 +96,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       ? deps.instacart
       : env.INSTACART_API_KEY
         ? new InstacartClient({ apiKey: env.INSTACART_API_KEY, apiBase: env.INSTACART_API_BASE, linkbackUrl: env.INSTACART_LINKBACK_URL })
+        : null;
+  const walmart =
+    deps.walmart !== undefined
+      ? deps.walmart
+      : env.WALMART_CONSUMER_ID && env.WALMART_KEY_VERSION
+        ? new WalmartCatalog({ consumerId: env.WALMART_CONSUMER_ID, keyVersion: env.WALMART_KEY_VERSION, privateKey: env.WALMART_PRIVATE_KEY })
         : null;
   const reranker = env.ANTHROPIC_API_KEY ? new AnthropicReranker(env.ANTHROPIC_API_KEY, env.RERANK_MODEL) : null;
   const extractor =
@@ -144,7 +166,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.get('/health', async () => ({ ok: true }));
 
   // What this server can do, so the web app only offers working paths.
-  app.get('/config', async () => ({ demo, instacart: instacart !== null || demo, readsAnyPage: extractor !== null }));
+  app.get('/config', async () => ({ demo, instacart: instacart !== null || demo, walmart: walmart !== null, readsAnyPage: extractor !== null }));
 
   app.post('/recipes/import', async (req, reply) => {
     await user(req, reply);
@@ -189,6 +211,29 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       expiresAt: new Date(Date.now() + DRAFT_TTL_MS),
     });
     return { draftId, lines, excluded };
+  });
+
+  // Same needs, priced at a Kroger and a Walmart store. Read-only: nothing goes in a cart.
+  app.post('/compare', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const userId = await user(req, reply);
+    if (!walmart) return reply.code(503).send({ error: 'Walmart is not configured' });
+    const body = CompareBody.parse(req.body);
+    const pantry = await pantryOf(userId);
+    const krogerLocationId = body.krogerLocationId ?? pantry.krogerLocationId;
+    if (!krogerLocationId) return reply.code(400).send({ error: 'Pick a Kroger store first.' });
+    const { needs, excluded } = buildNeeds(body.recipes, pantry, { have: body.have, includeOptional: body.includeOptional });
+    if (needs.length > MAX_NEEDS) return reply.code(400).send({ error: `Too many items (${needs.length}). Split into smaller lists.` });
+
+    const [krogerLines, walmartLines] = await Promise.all([
+      resolveBasket(needs, catalog, { locationId: krogerLocationId, pantry, reranker }),
+      resolveBasket(needs, walmart, { locationId: body.walmartStoreId, pantry, reranker }),
+    ]);
+    const comparison = compareBaskets([
+      { retailer: 'kroger', locationId: krogerLocationId, lines: krogerLines },
+      { retailer: 'walmart', locationId: body.walmartStoreId, lines: walmartLines },
+    ]);
+    const walmartCart = walmartCartUrl(walmartLines.flatMap((l) => (l.pick ? [{ itemId: l.pick.productId, quantity: l.packs }] : [])));
+    return { comparison, lines: { kroger: krogerLines, walmart: walmartLines }, walmartCartUrl: walmartCart, excluded };
   });
 
   app.post('/baskets/:id/kroger', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
@@ -273,6 +318,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     await user(req, reply);
     const { zip } = z.object({ zip: z.string().regex(/^\d{5}$/) }).parse(req.query);
     return demo ? DEMO_STORES : kroger.locations(zip);
+  });
+
+  app.get('/walmart/stores', async (req, reply) => {
+    await user(req, reply);
+    if (!walmart) return reply.code(503).send({ error: 'Walmart is not configured' });
+    const { zip } = z.object({ zip: z.string().regex(/^\d{5}$/) }).parse(req.query);
+    return walmart.stores(zip);
   });
 
   // ---------- pantry ----------

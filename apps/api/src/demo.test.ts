@@ -51,7 +51,7 @@ describe('demo mode', () => {
 
   it('reports a normal server as not demo', async () => {
     const { app } = await setup({ demo: false });
-    expect((await app.inject({ method: 'GET', url: '/config' })).json()).toEqual({ demo: false, instacart: false, readsAnyPage: false });
+    expect((await app.inject({ method: 'GET', url: '/config' })).json()).toEqual({ demo: false, instacart: false, walmart: false, readsAnyPage: false });
   });
 });
 

@@ -97,7 +97,7 @@ export function scoreCandidate(need: ShoppingNeed, product: RetailProduct, pantr
   if (pantry.preferOrganic && prodTokens.has('organic')) prefBonus += 0.05;
 
   // 5. Price, tie-breaker only. Out-of-stock products never reach scoring; resolveOne drops them.
-  const unitPrice = unitPriceOf(product, plan.packs);
+  const unitPrice = lineCostCents(product, plan.packs);
   const priceBonus = cheapestUnitPrice && unitPrice ? 0.05 * (cheapestUnitPrice / unitPrice) : 0;
 
   const score = 0.55 * nameScore + 0.3 * sizeScore + phraseBonus + prefBonus + priceBonus - shiftPenalty;
@@ -111,14 +111,14 @@ export function scoreCandidate(need: ShoppingNeed, product: RetailProduct, pantr
   };
 }
 
-function unitPriceOf(p: RetailProduct, packs: number): number | null {
+export function lineCostCents(p: RetailProduct, packs: number): number | null {
   const price = p.promoPriceCents ?? p.priceCents;
   return price ? price * packs : null;
 }
 
 export function rankCandidates(need: ShoppingNeed, products: RetailProduct[], pantry: PantryProfile): Scored[] {
   const prices = products
-    .map((p) => unitPriceOf(p, planPacks(need.amount, need.dimension, parseRetailSize(p.sizeText), need.name).packs))
+    .map((p) => lineCostCents(p, planPacks(need.amount, need.dimension, parseRetailSize(p.sizeText), need.name).packs))
     .filter((x): x is number => x !== null);
   const cheapest = prices.length ? Math.min(...prices) : null;
   return products.map((p) => scoreCandidate(need, p, pantry, cheapest)).sort((a, b) => b.score - a.score);

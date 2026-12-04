@@ -43,7 +43,7 @@ export type StockLevel = z.infer<typeof StockLevel>;
 
 /** Layer 3: a specific retail product. */
 export const RetailProduct = z.object({
-  retailer: z.enum(['kroger', 'instacart']),
+  retailer: z.enum(['kroger', 'walmart', 'instacart']),
   productId: z.string(),
   upc: z.string().nullable(),
   description: z.string(),

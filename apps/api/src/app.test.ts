@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { SAMPLE_CATALOG } from '@haul/resolver/fixtures';
-import { FixtureCatalog, KrogerClient } from '@haul/retailers';
+import { FixtureCatalog, KrogerClient, WalmartCatalog } from '@haul/retailers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { TokenBox } from './lib/crypto';
@@ -36,9 +36,31 @@ const fakeKroger = new KrogerClient({
   }) as typeof fetch,
 });
 
-async function setup() {
+// Walmart's search ignores the store; /items with storeId returns store prices and stock.
+const WALMART_SHELF: Record<string, { itemId: number; name: string; size: string; salePrice: number; stock: string }> = {
+  'ground beef': { itemId: 101, name: 'All Natural 80% Lean Ground Beef, 1 lb', size: '1 lb', salePrice: 4.98, stock: 'Available' },
+  'crushed tomatoes': { itemId: 102, name: 'Great Value Crushed Tomatoes, 28 oz', size: '28 oz', salePrice: 1.48, stock: 'Available' },
+  'kidney beans': { itemId: 103, name: 'Great Value Dark Red Kidney Beans, 15.5 oz', size: '15.5 oz', salePrice: 0.78, stock: 'Not available' },
+};
+const fakeWalmart = new WalmartCatalog({
+  consumerId: '00000000-0000-4000-8000-000000000000',
+  keyVersion: 1,
+  privateKey: generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey,
+  fetch: (async (url: string | URL) => {
+    const u = new URL(String(url));
+    const shelf = Object.values(WALMART_SHELF);
+    if (u.pathname.endsWith('/search')) {
+      const hit = WALMART_SHELF[u.searchParams.get('query') ?? ''];
+      return new Response(JSON.stringify({ items: hit ? [hit] : [] }));
+    }
+    const ids = (u.searchParams.get('ids') ?? '').split(',').map(Number);
+    return new Response(JSON.stringify({ items: shelf.filter((i) => ids.includes(i.itemId)) }));
+  }) as typeof fetch,
+});
+
+async function setup(opts: { walmart?: WalmartCatalog } = {}) {
   const store = new MemoryStore();
-  const app = await buildApp({ env, store, kroger: fakeKroger, catalog: new FixtureCatalog(SAMPLE_CATALOG), instacart: null, urlGuard: async () => {} });
+  const app = await buildApp({ env, store, kroger: fakeKroger, catalog: new FixtureCatalog(SAMPLE_CATALOG), instacart: null, walmart: opts.walmart, urlGuard: async () => {} });
   // first request mints the session cookie
   const res = await app.inject({ method: 'GET', url: '/pantry' });
   const cookie = res.cookies.find((c) => c.name === 'haul_sid')!;
@@ -88,6 +110,36 @@ describe('api', () => {
     // draft (retailer product data) is gone after the write
     expect(store.drafts.size).toBe(0);
     expect(store.events).toEqual([{ userId: expect.any(String), retailer: 'kroger', lineCount: 3 }]);
+  });
+
+  it('prices the same basket at Kroger and Walmart and links the Walmart cart', async () => {
+    const { app, headers } = await setup({ walmart: fakeWalmart });
+    const recipe = (await app.inject({ method: 'POST', url: '/recipes/import', headers, payload: { text: CHILI } })).json();
+    const res = await app.inject({ method: 'POST', url: '/compare', headers, payload: { recipes: [{ recipe }], krogerLocationId: '01400943', walmartStoreId: '2214' } });
+    expect(res.statusCode).toBe(200);
+    const { comparison, lines, walmartCartUrl } = res.json();
+
+    // Kidney beans are out at this Walmart, so they count in neither total.
+    expect(comparison.compared).toEqual(['ground beef', 'crushed tomatoes']);
+    const [kroger, walmart] = comparison.stores;
+    expect(walmart).toEqual({ retailer: 'walmart', locationId: '2214', totalCents: 498 + 148, missing: ['kidney beans'] });
+    const krogerCompared = lines.kroger.filter((l: any) => comparison.compared.includes(l.need.key));
+    expect(kroger.totalCents).toBe(krogerCompared.reduce((sum: number, l: any) => sum + l.pick.priceCents * l.packs, 0));
+    expect(kroger.totalCents).toBeGreaterThan(walmart.totalCents);
+    expect(comparison.cheaper).toBe('walmart');
+    expect(comparison.savingsCents).toBe(kroger.totalCents - walmart.totalCents);
+    expect(walmartCartUrl).toBe('https://affil.walmart.com/cart/addToCart?items=101|1,102|1');
+  });
+
+  it('refuses a comparison when Walmart is not configured or the body has extra fields', async () => {
+    const off = await setup();
+    const payload = { recipes: [{ recipe: { title: null, servings: null, sourceUrl: null, source: 'text', ingredients: [] } }], krogerLocationId: '01400943', walmartStoreId: '2214' };
+    expect((await off.app.inject({ method: 'POST', url: '/compare', headers: off.headers, payload })).statusCode).toBe(503);
+    expect((await off.app.inject({ method: 'GET', url: '/walmart/stores?zip=45202', headers: off.headers })).statusCode).toBe(503);
+
+    const on = await setup({ walmart: fakeWalmart });
+    const extra = await on.app.inject({ method: 'POST', url: '/compare', headers: on.headers, payload: { ...payload, retailer: 'kroger' } });
+    expect(extra.statusCode).toBe(400);
   });
 
   it('rejects cross-origin writes', async () => {

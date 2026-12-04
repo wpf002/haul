@@ -7,6 +7,7 @@ export * from './needs';
 export * from './score';
 export * from './rerank';
 export * from './aisle';
+export * from './compare';
 
 export interface ResolveOptions {
   locationId: string;

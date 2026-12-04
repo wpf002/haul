@@ -1,4 +1,17 @@
+import { createPrivateKey } from 'node:crypto';
 import { z } from 'zod';
+
+/** Hosts that can't hold multi-line values store the PEM with literal "\\n". */
+const pemFromEnv = (v: string) => v.replace(/\\n/g, '\n').trim();
+
+function isPrivateKeyPem(pem: string): boolean {
+  try {
+    createPrivateKey(pem);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const Env = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -16,6 +29,13 @@ const Env = z.object({
   INSTACART_API_KEY: z.string().default(''),
   INSTACART_API_BASE: z.string().url().default('https://connect.dev.instacart.tools'),
   INSTACART_LINKBACK_URL: z.string().url().optional(),
+  WALMART_CONSUMER_ID: z.union([z.literal(''), z.string().uuid()]).default(''),
+  WALMART_KEY_VERSION: z.union([z.literal(''), z.coerce.number().int().positive()]).default(''),
+  WALMART_PRIVATE_KEY: z
+    .string()
+    .default('')
+    .transform(pemFromEnv)
+    .refine((v) => v === '' || isPrivateKeyPem(v), 'must be a PEM private key'),
   ANTHROPIC_API_KEY: z.string().default(''),
   RERANK_MODEL: z.string().default('claude-haiku-5-5'),
   EXTRACT_MODEL: z.string().default('claude-haiku-5-5'),
@@ -24,7 +44,12 @@ const Env = z.object({
     .enum(['true', 'false', '1', '0', ''])
     .default('false')
     .transform((v) => v === 'true' || v === '1'),
-}).refine((e) => !(e.DEMO_MODE && e.NODE_ENV === 'production'), { message: 'DEMO_MODE cannot run in production', path: ['DEMO_MODE'] });
+})
+  .refine((e) => !(e.DEMO_MODE && e.NODE_ENV === 'production'), { message: 'DEMO_MODE cannot run in production', path: ['DEMO_MODE'] })
+  .refine((e) => new Set([e.WALMART_CONSUMER_ID === '', e.WALMART_KEY_VERSION === '', e.WALMART_PRIVATE_KEY === '']).size === 1, {
+    message: 'set all three WALMART_ vars or none',
+    path: ['WALMART_CONSUMER_ID'],
+  });
 export type Env = z.infer<typeof Env>;
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {

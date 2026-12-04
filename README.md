@@ -45,13 +45,13 @@ Three layers stay separate the whole way: what the recipe said, what to buy, and
 ## Repo
 
 ```
-apps/api            Fastify API: import, baskets, Kroger OAuth (PKCE), cart write, Instacart handoff
+apps/api            Fastify API: import, baskets, Kroger OAuth (PKCE), cart write, Instacart handoff, Kroger vs Walmart compare
 apps/web            Next.js review UI
 packages/core       shared zod schemas and types
 packages/units      unit table, fractions, retail size parsing, pack planning (pure, tested)
 packages/recipe-parser   page + text parsing, SSRF-guarded fetch
-packages/retailers  Kroger client, Instacart client, fixture + recording catalogs
-packages/resolver   needs builder, scorer, reranker, basket resolution
+packages/retailers  Kroger client, Walmart catalog, Instacart client, fixture + recording catalogs
+packages/resolver   needs builder, scorer, reranker, basket resolution, store comparison
 packages/db         Prisma schema (Postgres)
 eval/               labeled recipes + the accuracy harness
 scripts/bootstrap.sh     infra bootstrap
@@ -72,6 +72,7 @@ pnpm dev                          # api :4000, web :3000
 
 Kroger app: register at developer.kroger.com, enable Product and Cart, set the redirect URI to `KROGER_REDIRECT_URI`.
 Instacart: create a development key in the Instacart Developer Platform dashboard.
+Walmart (optional, turns on `POST /compare` and `GET /walmart/stores`): a Walmart I/O Affiliates consumer ID with an uploaded RSA public key. Set `WALMART_CONSUMER_ID`, `WALMART_KEY_VERSION` and `WALMART_PRIVATE_KEY` (the private key's PEM contents; `\n` escapes work). Keep the key files in `.keys/`, which is gitignored.
 
 ## Checks
 
@@ -113,6 +114,7 @@ The browser only talks to web. Web proxies `/api/*` to `API_ORIGIN` (the api's p
 | Recipe import fallback (page text, LLM) | Built. LLM step needs `ANTHROPIC_API_KEY` |
 | Kroger OAuth, search, cart | Built, tested against mocked responses. Needs a live run with your developer app |
 | Instacart handoff | Built, tested against mocked responses. Needs a dev key |
+| Walmart catalog and Kroger vs Walmart compare | API built, live-tested with signed calls. Prices come from `/items` with `storeId`; `/search` ignores the store. Cart link `affil.walmart.com/cart/addToCart?items=id\|qty,...` adds every item. No web UI yet |
 | Cart and review UI | Built: multi-recipe, aisles, swaps, pack math, totals, light and dark, mobile |
 | Pantry UI | Built |
 | Demo mode | Built. `pnpm demo` |
