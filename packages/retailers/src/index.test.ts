@@ -52,6 +52,31 @@ describe('kroger', () => {
     expect(put.init?.method).toBe('PUT');
     expect(JSON.parse(String(put.init?.body))).toEqual({ items: [{ upc: '0001111060933', quantity: 2, modality: 'PICKUP' }] });
   });
+
+  it('drops forecast sheds and warehouses from store search', async () => {
+    const location = (locationId: string, name: string, departments?: unknown[]) => ({ locationId, name, chain: 'KROGER', departments });
+    let locationsUrl = '';
+    const f = (async (url: string | URL) => {
+      if (String(url).endsWith('/token')) return json({ access_token: 'app', expires_in: 1800, token_type: 'bearer' });
+      locationsUrl = String(url);
+      return json({
+        data: [
+          location('01400513', 'Kroger - Kroger On the Rhine', [{ departmentId: '09' }]),
+          location('542FC807', 'Harris Teeter - - Unused Spoke'),
+          location('540FC200', 'Kroger - Spoke Forecast', []),
+          location('01400473', 'Kroger - Newport', [{ departmentId: '09' }]),
+          location('01400929', 'Kroger - University Plaza', [{ departmentId: '09' }]),
+        ],
+      });
+    }) as unknown as typeof fetch;
+    const k = new KrogerClient({ clientId: 'id', clientSecret: 's', redirectUri: 'x', fetch: f });
+    const stores = await k.locations('45202', 2);
+    expect(stores).toEqual([
+      { locationId: '01400513', name: 'Kroger - Kroger On the Rhine', chain: 'KROGER' },
+      { locationId: '01400473', name: 'Kroger - Newport', chain: 'KROGER' },
+    ]);
+    expect(new URL(locationsUrl).searchParams.get('filter.limit')).toBe('8');
+  });
 });
 
 describe('instacart', () => {

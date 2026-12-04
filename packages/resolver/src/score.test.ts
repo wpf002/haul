@@ -158,3 +158,33 @@ describe('held-out eval misses', () => {
     expect(ranked[0]?.product.productId).toBe('bird');
   });
 });
+
+// Regression: live Kroger vs Walmart compare on 2026-12-03 picked a red onion and organic garlic at Kroger
+// against a yellow onion and regular garlic at Walmart, because the red and organic items were a few cents cheaper.
+describe('plain ingredients pick the common variety', () => {
+  const priced = (productId: string, description: string, priceCents: number): RetailProduct => ({ ...product(productId, description, '1 lb'), priceCents });
+
+  it('ranks a yellow onion above a cheaper red onion', () => {
+    const ranked = rankCandidates(need('onion', 1, 'count'), [priced('red', 'Jumbo Red Onions', 99), priced('yellow', 'Jumbo Yellow Onions', 119)], DEFAULT_PANTRY);
+    expect(ranked[0]?.product.productId).toBe('yellow');
+  });
+
+  it('still picks a red onion when the recipe asks for one', () => {
+    const ranked = rankCandidates(need('red onion', 1, 'count'), [priced('red', 'Jumbo Red Onions', 99), priced('yellow', 'Jumbo Yellow Onions', 119)], DEFAULT_PANTRY);
+    expect(ranked[0]?.product.productId).toBe('red');
+  });
+
+  it('ranks conventional garlic above cheaper organic garlic', () => {
+    const ranked = rankCandidates(need('garlic', 1, 'count'), [priced('organic', 'Organic Garlic', 99), priced('plain', 'Garlic Bulb Fresh Whole', 109)], DEFAULT_PANTRY);
+    expect(ranked[0]?.product.productId).toBe('plain');
+  });
+
+  it('keeps organic garlic on top when the pantry prefers organic', () => {
+    const ranked = rankCandidates(
+      need('garlic', 1, 'count'),
+      [priced('organic', 'Organic Garlic', 99), priced('plain', 'Garlic Bulb Fresh Whole', 109)],
+      { ...DEFAULT_PANTRY, preferOrganic: true },
+    );
+    expect(ranked[0]?.product.productId).toBe('organic');
+  });
+});

@@ -29,6 +29,13 @@ const IDENTITY_SHIFTERS = [
   // "onion" vs "green onions", "beans" vs "green beans"
   'green',
 ];
+/**
+ * Words that name a less common variety of the same item. A recipe that says "onion" means a yellow
+ * onion, so a red or sweet one only wins when the recipe asks for it. Organic is handled the same way
+ * unless the pantry prefers organic. Without this, a few cents of price difference picks the variety.
+ */
+const UNREQUESTED_VARIETIES = ['red', 'sweet', 'purple', 'vidalia'];
+const VARIETY_STEP = 0.04;
 const PHRASE_BONUS = 0.05;
 const SHIFT_STEP = 0.18;
 const COMBO_RE = /([a-z]+)\s+(?:and|&|with)\s+([a-z]+)/g;
@@ -75,6 +82,9 @@ export function scoreCandidate(need: ShoppingNeed, product: RetailProduct, pantr
   const shifters = IDENTITY_SHIFTERS.map(stem).filter((w) => prodTokens.has(w) && !needSet.has(w));
   const shiftPenalty = Math.min(0.45, (shifters.length + comboCount(product.description, needSet)) * SHIFT_STEP);
   const phraseBonus = hasPhrase(needTokens, tok(product.description).map(stem)) ? PHRASE_BONUS : 0;
+  const varieties = UNREQUESTED_VARIETIES.filter((w) => prodTokens.has(w) && !needSet.has(w));
+  if (!pantry.preferOrganic && prodTokens.has('organic') && !needSet.has('organic')) varieties.push('organic');
+  const varietyPenalty = varieties.length * VARIETY_STEP;
 
   // 3. Size fit, deterministic.
   const size = parseRetailSize(product.sizeText);
@@ -100,13 +110,13 @@ export function scoreCandidate(need: ShoppingNeed, product: RetailProduct, pantr
   const unitPrice = lineCostCents(product, plan.packs);
   const priceBonus = cheapestUnitPrice && unitPrice ? 0.05 * (cheapestUnitPrice / unitPrice) : 0;
 
-  const score = 0.55 * nameScore + 0.3 * sizeScore + phraseBonus + prefBonus + priceBonus - shiftPenalty;
+  const score = 0.55 * nameScore + 0.3 * sizeScore + phraseBonus + prefBonus + priceBonus - shiftPenalty - varietyPenalty;
   return {
     product,
     score: Math.round(score * 1000) / 1000,
     packs: plan.packs,
     estimated: plan.estimated,
-    parts: { nameScore, sizeScore, phraseBonus, shiftPenalty, prefBonus, priceBonus },
+    parts: { nameScore, sizeScore, phraseBonus, shiftPenalty, varietyPenalty, prefBonus, priceBonus },
     note: plan.note,
   };
 }

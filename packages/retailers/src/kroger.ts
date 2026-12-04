@@ -55,8 +55,13 @@ const Location = z.object({
     .object({ addressLine1: z.string().optional(), city: z.string().optional(), state: z.string().optional(), zipCode: z.string().optional() })
     .optional(),
 });
-const LocationsResponse = z.object({ data: z.array(Location) });
+// Forecast sheds, spokes and warehouses come back from /locations too. Only shopping stores list departments.
+const LocationWithDepartments = Location.extend({ departments: z.array(z.unknown()).optional() });
+const LocationsResponse = z.object({ data: z.array(LocationWithDepartments) });
 export type KrogerLocation = z.infer<typeof Location>;
+/** Facilities crowd out stores near a ZIP, so ask for more than we show. */
+const LOCATION_OVERFETCH_FACTOR = 4;
+const KROGER_MAX_LOCATIONS = 200;
 
 const KROGER_STOCK: Record<string, StockLevel> = { HIGH: 'in', LOW: 'low', TEMPORARILY_OUT_OF_STOCK: 'out' };
 
@@ -172,8 +177,12 @@ export class KrogerClient implements CatalogAdapter, CartAdapter {
 
   async locations(zipCode: string, limit = 5): Promise<KrogerLocation[]> {
     if (!/^\d{5}$/.test(zipCode)) throw new RetailerError('kroger', 400, 'zip must be 5 digits');
-    const res = await this.get('/locations', { 'filter.zipCode.near': zipCode, 'filter.limit': String(limit) }, LocationsResponse);
-    return res.data;
+    const fetchLimit = Math.min(limit * LOCATION_OVERFETCH_FACTOR, KROGER_MAX_LOCATIONS);
+    const res = await this.get('/locations', { 'filter.zipCode.near': zipCode, 'filter.limit': String(fetchLimit) }, LocationsResponse);
+    return res.data
+      .filter((location) => (location.departments?.length ?? 0) > 0)
+      .slice(0, limit)
+      .map(({ departments: _departments, ...location }) => location);
   }
 
   // ---------- Cart ----------
