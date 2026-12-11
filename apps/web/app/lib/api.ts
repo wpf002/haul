@@ -14,7 +14,7 @@ export class ApiError extends Error {
 
 const ErrorBody = z.object({ error: z.string() }).partial();
 
-async function call<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, path: string, init?: RequestInit): Promise<T> {
+async function call<T>(schema: z.ZodType<T>, path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API}${path}`, {
     ...init,
     credentials: 'include',

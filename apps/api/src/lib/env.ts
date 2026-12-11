@@ -29,7 +29,8 @@ const Env = z.object({
   INSTACART_API_KEY: z.string().default(''),
   INSTACART_API_BASE: z.string().url().default('https://connect.dev.instacart.tools'),
   INSTACART_LINKBACK_URL: z.string().url().optional(),
-  WALMART_CONSUMER_ID: z.union([z.literal(''), z.string().uuid()]).default(''),
+  // guid, not uuid: zod 4's uuid() also checks RFC version bits, which a Walmart consumer ID needn't have.
+  WALMART_CONSUMER_ID: z.union([z.literal(''), z.guid()]).default(''),
   WALMART_KEY_VERSION: z.union([z.literal(''), z.coerce.number().int().positive()]).default(''),
   WALMART_PRIVATE_KEY: z
     .string()

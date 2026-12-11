@@ -25,7 +25,7 @@
     "@prisma/client": "6.19.3",
     "fastify": "^5.2.0",
     "undici": "^7.30.5",
-    "zod": "^3.24.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "tsup": "^8.3.0"

@@ -206,6 +206,16 @@ describe('lows', () => {
     expect((await put({ origin: ORIGIN })).statusCode).toBe(200);
   });
 
+  it('only accepts http(s) recipe links', async () => {
+    const { app } = await build();
+    const headers = { cookie: `haul_sid=${await mintCookie(app)}`, origin: ORIGIN };
+    const imp = await app.inject({ method: 'POST', url: '/recipes/import', headers, payload: { url: 'javascript:alert(1)' } });
+    expect(imp.statusCode).toBe(400);
+    const recipe = { title: null, servings: null, sourceUrl: 'javascript:alert(document.cookie)', source: 'text', ingredients: [] };
+    const res = await app.inject({ method: 'POST', url: '/baskets', headers, payload: { recipes: [{ recipe }], retailer: 'instacart' } });
+    expect(res.statusCode).toBe(400);
+  });
+
   it('bounds line keys on the cart routes', async () => {
     const { app } = await build();
     const headers = { cookie: `haul_sid=${await mintCookie(app)}`, origin: ORIGIN };

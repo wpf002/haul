@@ -138,7 +138,7 @@ export class WalmartCatalog implements CatalogAdapter {
   private async get<T>(
     path: string,
     params: Record<string, string>,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+    schema: z.ZodType<T>,
   ): Promise<T> {
     const u = new URL(`${this.base}${path}`);
     for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);

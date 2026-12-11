@@ -108,7 +108,7 @@ The browser only talks to web. Web proxies `/api/*` to `API_ORIGIN` (the api's p
 
 Point web's `API_ORIGIN` at the api's private address `http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8080`, not its public URL. 8080 is the port Railway gives the api; match it if you set `PORT`. The api takes the client IP for rate limits from `X-Forwarded-For`, trusting only private and Railway-internal hops (`TRUST_PROXY`, default `loopback,uniquelocal,100.64.0.0/10`). Through the public URL every request would look like it came from web.
 
-Daily caps on retailer calls, all in memory and reset at midnight UTC: `KROGER_DAILY_SEARCHES` (8000), `WALMART_DAILY_SEARCHES` (2000; each is two API calls), `STORE_LOOKUPS_DAILY` (1500 per retailer) and `CLIENT_DAILY_BASKETS` (100 per client IP).
+Daily caps on retailer calls, all in memory and reset at midnight UTC: `KROGER_DAILY_SEARCHES` (8000), `WALMART_DAILY_SEARCHES` (2000; each is two API calls), `STORE_LOOKUPS_DAILY` (1500 per retailer) and `CLIENT_DAILY_BASKETS` (100 per client IP). LLM calls are capped the same way once `ANTHROPIC_API_KEY` is set: `LLM_DAILY_RERANKS` (3000), `LLM_DAILY_PAGE_READS` (300) and `CLIENT_DAILY_PAGE_READS` (20 per client IP).
 
 ## Status (v1.0)
 

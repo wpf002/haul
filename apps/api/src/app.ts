@@ -42,8 +42,15 @@ const MAX_INGREDIENTS_PER_RECIPE = 100;
 const DEMO_TOKEN = 'demo';
 const INSTACART_HOME = 'https://www.instacart.com/';
 
+/** Only web links: a stored or rendered sourceUrl must never be javascript:, data: or file:. */
+const WebUrl = z
+  .string()
+  .max(2048)
+  .url()
+  .refine((v) => /^https?:$/.test(new URL(v).protocol), 'must be an http(s) URL');
+
 const ImportBody = z.union([
-  z.object({ url: z.string().url().max(2048) }),
+  z.object({ url: WebUrl }),
   z.object({ text: z.string().min(3).max(20_000) }),
 ]);
 
@@ -55,7 +62,7 @@ const clip = (max: number) => z.string().transform((v) => v.slice(0, max));
  */
 const RecipeInput = ParsedRecipe.extend({
   title: clip(200).nullable(),
-  sourceUrl: z.string().url().max(2048).nullable(),
+  sourceUrl: WebUrl.nullable(),
   ingredients: z
     .array(
       ParsedIngredient.extend({
