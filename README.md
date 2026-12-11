@@ -106,7 +106,7 @@ Build and start commands are set as `RAILPACK_BUILD_CMD` / `RAILPACK_START_CMD` 
 
 The browser only talks to web. Web proxies `/api/*` to `API_ORIGIN` (the api's public URL), because `*.up.railway.app` subdomains count as separate sites and would drop the session cookie. So on web set `NEXT_PUBLIC_API_URL=/api` and `API_ORIGIN`. On api, point `WEB_ORIGIN` at web, and `API_PUBLIC_URL` and `KROGER_REDIRECT_URI` at `<web>/api/...`. Register that redirect URI in the Kroger developer portal. `NODE_ENV=production` turns on secure cookies.
 
-Point web's `API_ORIGIN` at the api's private address (`http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}`), not its public URL. The api takes the client IP for rate limits from `X-Forwarded-For`, trusting only private and Railway-internal hops (`TRUST_PROXY`, default `loopback,uniquelocal,100.64.0.0/10`). Through the public URL every request would look like it came from web.
+Point web's `API_ORIGIN` at the api's private address (`http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8080` (8080 is the port Railway gives the api; match it if you set `PORT`)), not its public URL. The api takes the client IP for rate limits from `X-Forwarded-For`, trusting only private and Railway-internal hops (`TRUST_PROXY`, default `loopback,uniquelocal,100.64.0.0/10`). Through the public URL every request would look like it came from web.
 
 Daily caps on retailer calls, all in memory and reset at midnight UTC: `KROGER_DAILY_SEARCHES` (8000), `WALMART_DAILY_SEARCHES` (2000; each is two API calls), `STORE_LOOKUPS_DAILY` (1500 per retailer) and `CLIENT_DAILY_BASKETS` (100 per client IP).
 
