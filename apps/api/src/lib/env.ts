@@ -56,6 +56,12 @@ const Env = z.object({
   STORE_LOOKUPS_DAILY: z.coerce.number().int().positive().default(1500),
   /** Basket builds and comparisons per client IP per day. */
   CLIENT_DAILY_BASKETS: z.coerce.number().int().positive().default(100),
+  /** LLM reranks per day, shared by all users. Past this, lines keep their rule-based order. */
+  LLM_DAILY_RERANKS: z.coerce.number().int().positive().default(3000),
+  /** LLM reads of pages with no recipe card, per day, shared by all users. */
+  LLM_DAILY_PAGE_READS: z.coerce.number().int().positive().default(300),
+  /** LLM page reads per client IP per day. */
+  CLIENT_DAILY_PAGE_READS: z.coerce.number().int().positive().default(20),
   /** Offline catalog and a no-op cart, for running the app without retailer keys. */
   DEMO_MODE: z
     .enum(['true', 'false', '1', '0', ''])

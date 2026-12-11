@@ -2,6 +2,8 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { SAMPLE_CATALOG } from '@haul/resolver/fixtures';
 import { type CatalogAdapter, FixtureCatalog, KrogerClient, WalmartCatalog } from '@haul/retailers';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_PANTRY } from '@haul/core';
+import type { FastifyInstance } from 'fastify';
 import { buildApp } from './app';
 import { TokenBox } from './lib/crypto';
 import { loadEnv } from './lib/env';
@@ -58,13 +60,23 @@ const fakeWalmart = new WalmartCatalog({
   }) as typeof fetch,
 });
 
+/** Saving something mints the session cookie; reads don't. */
+async function mintCookie(app: FastifyInstance, origin = 'http://localhost:3000'): Promise<string> {
+  const res = await app.inject({
+    method: 'PUT',
+    url: '/pantry',
+    headers: { origin },
+    payload: { ...DEFAULT_PANTRY, krogerLocationId: null, modality: 'PICKUP' },
+  });
+  const cookie = res.cookies.find((c) => c.name === 'haul_sid');
+  if (!cookie) throw new Error(`no session cookie (status ${res.statusCode})`);
+  return cookie.value;
+}
+
 async function setup(opts: { walmart?: WalmartCatalog } = {}) {
   const store = new MemoryStore();
   const app = await buildApp({ env, store, kroger: fakeKroger, catalog: new FixtureCatalog(SAMPLE_CATALOG), instacart: null, walmart: opts.walmart, urlGuard: async () => {} });
-  // first request mints the session cookie
-  const res = await app.inject({ method: 'GET', url: '/pantry' });
-  const cookie = res.cookies.find((c) => c.name === 'haul_sid')!;
-  const headers = { cookie: `haul_sid=${cookie.value}`, origin: env.WEB_ORIGIN };
+  const headers = { cookie: `haul_sid=${await mintCookie(app)}`, origin: env.WEB_ORIGIN };
   return { app, store, headers };
 }
 
@@ -153,9 +165,8 @@ describe('api', () => {
     const start = await a.app.inject({ method: 'GET', url: '/auth/kroger/start', headers: a.headers });
     const state = new URL(start.headers.location as string).searchParams.get('state')!;
     // different browser, same app
-    const other = await a.app.inject({ method: 'GET', url: '/pantry' });
-    const otherCookie = other.cookies.find((c) => c.name === 'haul_sid')!;
-    const cb = await a.app.inject({ method: 'GET', url: `/auth/kroger/callback?code=x&state=${state}`, headers: { cookie: `haul_sid=${otherCookie.value}` } });
+    const otherCookie = await mintCookie(a.app);
+    const cb = await a.app.inject({ method: 'GET', url: `/auth/kroger/callback?code=x&state=${state}`, headers: { cookie: `haul_sid=${otherCookie}` } });
     expect(cb.statusCode).toBe(400);
   });
 
@@ -189,9 +200,7 @@ describe('abuse limits', () => {
       ...overrides,
     });
     const app = await buildApp({ env: e, store: new MemoryStore(), kroger: fakeKroger, catalog: catalog ?? new FixtureCatalog(SAMPLE_CATALOG), instacart: null, urlGuard: async () => {} });
-    const res = await app.inject({ method: 'GET', url: '/pantry' });
-    const cookie = res.cookies.find((c) => c.name === 'haul_sid')!;
-    return { app, headers: { cookie: `haul_sid=${cookie.value}`, origin: 'http://localhost:3000' } };
+    return { app, headers: { cookie: `haul_sid=${await mintCookie(app)}`, origin: 'http://localhost:3000' } };
   }
 
   it('caps retailer searches for a very long ingredient name', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractRecipeFromHtml, isPrivateHost, parseIngredientLine as p, parseRecipeText, recipeFromPage } from './index';
+import { extractRecipeFromHtml, isBlockedAddress, isPrivateHost, parseIngredientLine as p, parseRecipeText, recipeFromPage } from './index';
 
 describe('ingredient lines', () => {
   it.each([
@@ -116,5 +116,38 @@ describe('ssrf guard', () => {
       expect(isPrivateHost(h)).toBe(true);
     }
     expect(isPrivateHost('www.seriouseats.com')).toBe(false);
+  });
+
+  it('blocks IPv6 spellings of private addresses, as the URL parser writes them', () => {
+    for (const url of [
+      'http://[::ffff:127.0.0.1]/',
+      'http://[::ffff:169.254.169.254]/',
+      'http://[::ffff:10.0.0.1]/',
+      'http://[::]/',
+      'http://[::127.0.0.1]/',
+      'http://[64:ff9b::7f00:1]/',
+      'http://[2002:7f00:1::]/',
+      'http://[fd12::1]/',
+      'http://[fe80::1]/',
+      'http://0.0.0.0/',
+      'http://0x7f.1/',
+      'http://2130706433/',
+      'http://localhost./',
+    ]) {
+      expect(isPrivateHost(new URL(url).hostname), url).toBe(true);
+    }
+  });
+
+  it('allows public addresses and names that only look like private prefixes', () => {
+    for (const h of ['8.8.8.8', '[2606:4700::6810:84e5]', 'fdic.gov', 'fcbarcelona.com', 'fe80recipes.com']) {
+      expect(isPrivateHost(h), h).toBe(false);
+    }
+  });
+
+  it('treats anything that is not an IP address as blocked at the address level', () => {
+    expect(isBlockedAddress('example.com')).toBe(true);
+    expect(isBlockedAddress('::ffff:7f00:1')).toBe(true);
+    expect(isBlockedAddress('fe80::1%eth0')).toBe(true);
+    expect(isBlockedAddress('93.184.215.14')).toBe(false);
   });
 });
