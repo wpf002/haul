@@ -14,8 +14,38 @@ export class ApiError extends Error {
 
 const ErrorBody = z.object({ error: z.string() }).partial();
 
+// Web reaches the api over Railway's private network. When the api has slept,
+// the first proxied request fails fast in Next's proxy (connection refused or
+// timed out while the api boots) and comes back as a non-JSON 5xx. The api
+// never saw that request, so sending it again is safe. A slow failure is left
+// alone: it could be Next's 30s proxy timeout on a request the api did get.
+const WAKE_WAITS_MS = [1000, 2000, 4000];
+const FAST_FAILURE_MS = 10_000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export async function fetchApi(
+  url: string,
+  init: RequestInit,
+  opts: { wait?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<Response> {
+  const wait = opts.wait ?? sleep;
+  const now = opts.now ?? Date.now;
+  for (let attempt = 0; ; attempt++) {
+    const started = now();
+    const res = await fetch(url, init);
+    const proxyFailure =
+      res.status >= 500 &&
+      !(res.headers.get('content-type') ?? '').includes('application/json') &&
+      now() - started < FAST_FAILURE_MS;
+    const delay = WAKE_WAITS_MS[attempt];
+    if (!proxyFailure || delay === undefined) return res;
+    await wait(delay);
+  }
+}
+
 async function call<T>(schema: z.ZodType<T>, path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetchApi(`${API}${path}`, {
     ...init,
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
