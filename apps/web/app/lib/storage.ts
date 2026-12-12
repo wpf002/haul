@@ -4,7 +4,7 @@ import type { z } from 'zod';
  * Browser storage for per-viewer conveniences (the recipes in progress, a review
  * waiting on a Kroger sign-in). Storage can be missing or full; both are non-fatal.
  */
-export function readStored<T>(kind: 'local' | 'session', key: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>): T | null {
+export function readStored<T>(kind: 'local' | 'session', key: string, schema: z.ZodType<T>): T | null {
   try {
     const raw = (kind === 'local' ? localStorage : sessionStorage).getItem(key);
     if (!raw) return null;

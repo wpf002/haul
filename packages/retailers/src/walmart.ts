@@ -1,7 +1,7 @@
 import { createPrivateKey, createSign, type KeyObject } from 'node:crypto';
 import type { RetailProduct, StockLevel } from '@haul/core';
 import { z } from 'zod';
-import { type CatalogAdapter, RetailerError, type SearchOptions } from './types';
+import { type CatalogAdapter, readRetailerJson, RetailerError, type SearchOptions } from './types';
 
 export interface WalmartConfig {
   consumerId: string;
@@ -138,7 +138,7 @@ export class WalmartCatalog implements CatalogAdapter {
   private async get<T>(
     path: string,
     params: Record<string, string>,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+    schema: z.ZodType<T>,
   ): Promise<T> {
     const u = new URL(`${this.base}${path}`);
     for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
@@ -155,7 +155,7 @@ export class WalmartCatalog implements CatalogAdapter {
       throw e;
     }
     if (!res.ok) throw new RetailerError('walmart', res.status, `GET ${path} failed`);
-    return schema.parse(await res.json());
+    return readRetailerJson('walmart', res, schema, `GET ${path}`);
   }
 
   async search(term: string, opts: SearchOptions): Promise<RetailProduct[]> {

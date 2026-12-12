@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_PANTRY } from '@haul/core';
+import type { FastifyInstance } from 'fastify';
 import { buildApp } from './app';
 import { loadEnv } from './lib/env';
 import { MemoryStore } from './lib/store';
@@ -13,13 +15,24 @@ const base = {
 const PLAIN_PAGE = `<html><body><main><h1>Weeknight Chili</h1><h2>Ingredients</h2>
 <ul><li>1 lb ground beef</li><li>1 (28 oz) can crushed tomatoes</li><li>2 tsp chili powder</li></ul></main></body></html>`;
 
+/** Saving something mints the session cookie; reads don't. */
+async function mintCookie(app: FastifyInstance, origin = 'http://localhost:3000'): Promise<string> {
+  const res = await app.inject({
+    method: 'PUT',
+    url: '/pantry',
+    headers: { origin },
+    payload: { ...DEFAULT_PANTRY, krogerLocationId: null, modality: 'PICKUP' },
+  });
+  const cookie = res.cookies.find((c) => c.name === 'haul_sid');
+  if (!cookie) throw new Error(`no session cookie (status ${res.statusCode})`);
+  return cookie.value;
+}
+
 async function setup(opts: { demo: boolean; page?: string }) {
   const env = loadEnv({ ...base, NODE_ENV: 'test', DEMO_MODE: opts.demo ? 'true' : 'false' });
   const realFetch = globalThis.fetch;
-  const app = await buildApp({ env, store: new MemoryStore(), instacart: null, extractor: null, urlGuard: async () => {} });
-  const res = await app.inject({ method: 'GET', url: '/pantry' });
-  const cookie = res.cookies.find((c) => c.name === 'haul_sid')!;
-  const headers = { cookie: `haul_sid=${cookie.value}`, origin: env.WEB_ORIGIN };
+  const app = await buildApp({ env, store: new MemoryStore(), instacart: null, extractor: null, urlGuard: async () => {}, pageFetch: (input, init) => globalThis.fetch(input, init) });
+  const headers = { cookie: `haul_sid=${await mintCookie(app)}`, origin: env.WEB_ORIGIN };
   return { app, headers, realFetch };
 }
 

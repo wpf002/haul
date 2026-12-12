@@ -1,6 +1,6 @@
 import type { ShoppingNeed } from '@haul/core';
 import { z } from 'zod';
-import { type HandoffAdapter, RetailerError } from './types';
+import { type HandoffAdapter, readRetailerJson, RetailerError } from './types';
 
 export interface InstacartConfig {
   apiKey: string;
@@ -65,6 +65,6 @@ export class InstacartClient implements HandoffAdapter {
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new RetailerError('instacart', res.status, 'products_link failed');
-    return { url: LinkResponse.parse(await res.json()).products_link_url };
+    return { url: (await readRetailerJson('instacart', res, LinkResponse, 'products_link')).products_link_url };
   }
 }

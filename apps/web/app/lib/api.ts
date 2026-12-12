@@ -44,7 +44,7 @@ export async function fetchApi(
   }
 }
 
-async function call<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, path: string, init?: RequestInit): Promise<T> {
+async function call<T>(schema: z.ZodType<T>, path: string, init?: RequestInit): Promise<T> {
   const res = await fetchApi(`${API}${path}`, {
     ...init,
     credentials: 'include',

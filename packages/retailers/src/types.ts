@@ -38,3 +38,25 @@ export class RetailerError extends Error {
     super(`${retailer}: ${message}`);
   }
 }
+
+/**
+ * Read and validate a retailer's JSON response. A body that isn't JSON or doesn't match the
+ * schema is the retailer's fault (an API change), so it becomes a RetailerError (502), never a
+ * validation error that the API would report as the caller's bad request.
+ */
+export async function readRetailerJson<T>(
+  retailer: string,
+  res: Response,
+  schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
+  what: string,
+): Promise<T> {
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    throw new RetailerError(retailer, 502, `${what} returned a non-JSON body`);
+  }
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new RetailerError(retailer, 502, `${what} returned an unexpected response`);
+  return parsed.data;
+}
