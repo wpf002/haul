@@ -2,13 +2,14 @@ import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import { DEFAULT_PANTRY, ParsedRecipe } from '@haul/core';
+import { DEFAULT_PANTRY, ParsedIngredient, ParsedRecipe } from '@haul/core';
 import { ClaudeRecipeExtractor, fetchRecipe, parseRecipeText, recipeFromPage, type RecipeExtractor } from '@haul/recipe-parser';
 import { DEMO_CATALOG, DEMO_STORES } from '@haul/resolver/demo';
 import { AnthropicReranker, buildNeeds, compareBaskets, resolveBasket, unresolvedLine } from '@haul/resolver';
 import { type CatalogAdapter, createPkce, FixtureCatalog, InstacartClient, KrogerClient, RetailerError, WalmartCatalog, walmartCartUrl } from '@haul/retailers';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { BudgetSpentError, budgeted, DailyBudget } from './lib/budget';
 import { TokenBox } from './lib/crypto';
 import type { Env } from './lib/env';
 import { requireUser } from './lib/session';
@@ -33,6 +34,7 @@ export interface AppDeps {
 const DRAFT_TTL_MS = 24 * 3600 * 1000;
 const MAX_RECIPES = 5;
 const MAX_NEEDS = 80;
+const MAX_INGREDIENTS_PER_RECIPE = 100;
 const DEMO_TOKEN = 'demo';
 const INSTACART_HOME = 'https://www.instacart.com/';
 
@@ -41,8 +43,30 @@ const ImportBody = z.union([
   z.object({ text: z.string().min(3).max(20_000) }),
 ]);
 
+/** Longest ingredient fields we keep. Real lines fit easily; longer ones are cut, not rejected. */
+const clip = (max: number) => z.string().transform((v) => v.slice(0, max));
+/**
+ * Recipes come back from the browser, so every field is attacker-sized. Bound them: names feed
+ * retailer searches and line text feeds prompts and stored drafts.
+ */
+const RecipeInput = ParsedRecipe.extend({
+  title: clip(200).nullable(),
+  sourceUrl: z.string().url().max(2048).nullable(),
+  ingredients: z
+    .array(
+      ParsedIngredient.extend({
+        raw: clip(300),
+        name: clip(120),
+        unit: clip(40).nullable(),
+        notes: clip(300).nullable(),
+        section: clip(120).nullable(),
+      }),
+    )
+    .max(MAX_INGREDIENTS_PER_RECIPE),
+});
+
 const RecipesInput = {
-  recipes: z.array(z.object({ recipe: ParsedRecipe, servings: z.number().int().min(1).max(50).optional() })).min(1).max(MAX_RECIPES),
+  recipes: z.array(z.object({ recipe: RecipeInput, servings: z.number().int().min(1).max(50).optional() })).min(1).max(MAX_RECIPES),
   have: z.array(z.string().max(80)).max(100).default([]),
   includeOptional: z.boolean().default(false),
 };
@@ -108,10 +132,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     deps.extractor !== undefined ? deps.extractor : env.ANTHROPIC_API_KEY ? new ClaudeRecipeExtractor(env.ANTHROPIC_API_KEY, env.EXTRACT_MODEL) : null;
   const urlGuard = deps.urlGuard ?? ((u: URL) => assertPublicUrl(u.toString()));
 
+  // Daily caps on calls that spend a retailer's API quota, shared by every (anonymous) user.
+  const krogerCatalog = demo ? catalog : budgeted(catalog, new DailyBudget(env.KROGER_DAILY_SEARCHES));
+  const walmartCatalog = walmart ? budgeted(walmart, new DailyBudget(env.WALMART_DAILY_SEARCHES)) : null;
+  const storeLookups = new DailyBudget(env.STORE_LOOKUPS_DAILY);
+  const clientBaskets = new DailyBudget(env.CLIENT_DAILY_BASKETS);
+  const BUSY = { error: 'Haul has hit its store lookup limit for today. Try again tomorrow.' };
+
   const app = Fastify({
     logger: { level: prod ? 'info' : 'debug', redact: ['req.headers.cookie', 'req.headers.authorization'] },
     bodyLimit: 256 * 1024,
-    trustProxy: prod,
+    // Never `true`: that takes the leftmost X-Forwarded-For entry, which the client writes.
+    trustProxy: prod ? env.TRUST_PROXY : false,
   });
   await app.register(helmet);
   await app.register(cors, { origin: env.WEB_ORIGIN, credentials: true });
@@ -127,6 +159,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof z.ZodError) return reply.code(400).send({ error: 'invalid request', issues: err.issues.map((i) => i.path.join('.')) });
+    if (err instanceof BudgetSpentError) {
+      req.log.warn({ retailer: err.retailer }, 'daily search budget spent');
+      return reply.code(503).send(BUSY);
+    }
     if (err instanceof RetailerError) {
       req.log.warn({ retailer: err.retailer, status: err.status }, 'retailer error');
       return reply.code(502).send({ error: `${err.retailer} is having trouble right now` });
@@ -186,9 +222,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return recipe;
   });
 
-  app.post('/baskets', async (req, reply) => {
+  app.post('/baskets', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     const userId = await user(req, reply);
     const body = BasketBody.parse(req.body);
+    if (body.retailer === 'kroger' && !clientBaskets.take(req.ip)) return reply.code(429).send({ error: "You've built a lot of lists today. Try again tomorrow." });
     const pantry = await pantryOf(userId);
     const { needs, excluded } = buildNeeds(body.recipes, pantry, { have: body.have, includeOptional: body.includeOptional });
     if (needs.length > MAX_NEEDS) return reply.code(400).send({ error: `Too many items (${needs.length}). Split into smaller lists.` });
@@ -198,7 +235,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (body.retailer === 'kroger') {
       locationId = body.locationId ?? pantry.krogerLocationId;
       if (!locationId) return reply.code(400).send({ error: 'Pick a Kroger store first.' });
-      lines = await resolveBasket(needs, catalog, { locationId, pantry, reranker });
+      lines = await resolveBasket(needs, krogerCatalog, { locationId, pantry, reranker });
     } else {
       lines = needs.map((need) => unresolvedLine(need, 'Instacart picks the product'));
     }
@@ -218,6 +255,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const userId = await user(req, reply);
     if (!walmart) return reply.code(503).send({ error: 'Walmart is not configured' });
     const body = CompareBody.parse(req.body);
+    if (!clientBaskets.take(req.ip)) return reply.code(429).send({ error: "You've built a lot of lists today. Try again tomorrow." });
     const pantry = await pantryOf(userId);
     const krogerLocationId = body.krogerLocationId ?? pantry.krogerLocationId;
     if (!krogerLocationId) return reply.code(400).send({ error: 'Pick a Kroger store first.' });
@@ -225,8 +263,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (needs.length > MAX_NEEDS) return reply.code(400).send({ error: `Too many items (${needs.length}). Split into smaller lists.` });
 
     const [krogerLines, walmartLines] = await Promise.all([
-      resolveBasket(needs, catalog, { locationId: krogerLocationId, pantry, reranker }),
-      resolveBasket(needs, walmart, { locationId: body.walmartStoreId, pantry, reranker }),
+      resolveBasket(needs, krogerCatalog, { locationId: krogerLocationId, pantry, reranker }),
+      resolveBasket(needs, walmartCatalog!, { locationId: body.walmartStoreId, pantry, reranker }),
     ]);
     const comparison = compareBaskets([
       { retailer: 'kroger', locationId: krogerLocationId, lines: krogerLines },
@@ -317,13 +355,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.get('/kroger/locations', async (req, reply) => {
     await user(req, reply);
     const { zip } = z.object({ zip: z.string().regex(/^\d{5}$/) }).parse(req.query);
-    return demo ? DEMO_STORES : kroger.locations(zip);
+    if (demo) return DEMO_STORES;
+    if (!storeLookups.take('kroger')) return reply.code(503).send(BUSY);
+    return kroger.locations(zip);
   });
 
   app.get('/walmart/stores', async (req, reply) => {
     await user(req, reply);
     if (!walmart) return reply.code(503).send({ error: 'Walmart is not configured' });
     const { zip } = z.object({ zip: z.string().regex(/^\d{5}$/) }).parse(req.query);
+    if (!storeLookups.take('walmart')) return reply.code(503).send(BUSY);
     return walmart.stores(zip);
   });
 

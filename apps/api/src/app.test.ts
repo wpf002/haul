@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { SAMPLE_CATALOG } from '@haul/resolver/fixtures';
-import { FixtureCatalog, KrogerClient, WalmartCatalog } from '@haul/retailers';
+import { type CatalogAdapter, FixtureCatalog, KrogerClient, WalmartCatalog } from '@haul/retailers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { TokenBox } from './lib/crypto';
@@ -171,5 +171,74 @@ describe('api', () => {
     const sealed = box.seal('secret', 'u:kroger');
     expect(box.open(sealed, 'u:kroger')).toBe('secret');
     expect(() => box.open(sealed, 'other:kroger')).toThrow();
+  });
+});
+
+describe('abuse limits', () => {
+  const ingredient = (name: string) => ({
+    raw: `1 cup ${name}`, name, quantity: 1, quantityMax: null, unit: 'cup', notes: null, optional: false, unmeasured: false, section: null,
+  });
+  const recipe = (names: string[]) => ({ title: null, servings: null, sourceUrl: null, source: 'text', ingredients: names.map(ingredient) });
+
+  async function build(overrides: Record<string, string> = {}, catalog?: CatalogAdapter) {
+    const e = loadEnv({
+      NODE_ENV: 'test',
+      TOKEN_ENCRYPTION_KEY: env.TOKEN_ENCRYPTION_KEY,
+      SESSION_SECRET: env.SESSION_SECRET,
+      WEB_ORIGIN: 'http://localhost:3000',
+      ...overrides,
+    });
+    const app = await buildApp({ env: e, store: new MemoryStore(), kroger: fakeKroger, catalog: catalog ?? new FixtureCatalog(SAMPLE_CATALOG), instacart: null, urlGuard: async () => {} });
+    const res = await app.inject({ method: 'GET', url: '/pantry' });
+    const cookie = res.cookies.find((c) => c.name === 'haul_sid')!;
+    return { app, headers: { cookie: `haul_sid=${cookie.value}`, origin: 'http://localhost:3000' } };
+  }
+
+  it('caps retailer searches for a very long ingredient name', async () => {
+    const terms: string[] = [];
+    const counting: CatalogAdapter = { id: 'kroger', search: async (t) => (terms.push(t), []) };
+    const { app, headers } = await build({}, counting);
+    const longName = Array.from({ length: 500 }, (_, i) => `zq${i}`).join(' ');
+    const res = await app.inject({ method: 'POST', url: '/baskets', headers, payload: { recipes: [{ recipe: recipe([longName]) }], retailer: 'kroger', locationId: '01400943' } });
+    expect(res.statusCode).toBe(200);
+    expect(terms.length).toBeLessThanOrEqual(4);
+    expect(Math.max(...terms.map((t) => t.split(' ').length))).toBeLessThanOrEqual(8);
+  });
+
+  it('refuses a recipe with more than 100 ingredients', async () => {
+    const { app, headers } = await build();
+    const names = Array.from({ length: 101 }, (_, i) => `item${i}`);
+    const res = await app.inject({ method: 'POST', url: '/baskets', headers, payload: { recipes: [{ recipe: recipe(names) }], retailer: 'kroger', locationId: '01400943' } });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('stops searching once the daily Kroger budget is spent', async () => {
+    let calls = 0;
+    const counting: CatalogAdapter = { id: 'kroger', search: async () => (calls++, []) };
+    const { app, headers } = await build({ KROGER_DAILY_SEARCHES: '3' }, counting);
+    const res = await app.inject({ method: 'POST', url: '/baskets', headers, payload: { recipes: [{ recipe: recipe(['apple', 'pear', 'plum', 'kiwi']) }], retailer: 'kroger', locationId: '01400943' } });
+    expect(res.statusCode).toBe(503);
+    expect(res.json().error).toMatch(/limit for today/);
+    expect(calls).toBe(3);
+  });
+
+  it('caps basket builds per client per day', async () => {
+    const { app, headers } = await build({ CLIENT_DAILY_BASKETS: '1' });
+    const payload = { recipes: [{ recipe: recipe(['ground beef']) }], retailer: 'kroger', locationId: '01400943' };
+    expect((await app.inject({ method: 'POST', url: '/baskets', headers, payload })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/baskets', headers, payload })).statusCode).toBe(429);
+  });
+
+  it('takes the client IP from trusted hops, not from a forged X-Forwarded-For', async () => {
+    const { app, headers } = await build({ NODE_ENV: 'production', CLIENT_DAILY_BASKETS: '1' });
+    const payload = { recipes: [{ recipe: recipe(['ground beef']) }], retailer: 'kroger', locationId: '01400943' };
+    // Railway's proxy (private address) appends the real client after whatever the client sent.
+    const send = (forged: string, real: string) =>
+      app.inject({ method: 'POST', url: '/baskets', remoteAddress: '100.64.0.2', headers: { ...headers, 'x-forwarded-for': `${forged}, ${real}` }, payload });
+    expect((await send('1.1.1.1', '203.0.113.9')).statusCode).toBe(200);
+    // A new forged address doesn't make a new client.
+    expect((await send('2.2.2.2', '203.0.113.9')).statusCode).toBe(429);
+    // A different real client still gets through.
+    expect((await send('3.3.3.3', '198.51.100.4')).statusCode).toBe(200);
   });
 });
