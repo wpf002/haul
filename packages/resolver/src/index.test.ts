@@ -72,6 +72,12 @@ describe('resolver', () => {
   // Regression: live Kroger returned nothing for "dried brown lentils", so the line had no pick.
   it('retries a search with leading words dropped when it finds nothing', async () => {
     expect(fallbackTerms('dried brown lentils')).toEqual(['dried brown lentils', 'brown lentils', 'lentils']);
+    expect(fallbackTerms('one two three four five six seven eight nine ten lentils')).toEqual([
+      'four five six seven eight nine ten lentils',
+      'nine ten lentils',
+      'ten lentils',
+      'lentils',
+    ]);
     const lentils: RetailProduct = {
       retailer: 'kroger', productId: 'lentils', upc: null, description: 'Kroger® Lentils', brand: null, sizeText: '16 oz',
       priceCents: 150, promoPriceCents: null, stock: 'in', categories: [], imageUrl: null,

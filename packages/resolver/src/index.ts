@@ -25,10 +25,21 @@ export function searchTerm(need: ShoppingNeed): string {
     .trim() || need.name;
 }
 
-/** The term, then the term with leading words dropped: "dried brown lentils", "brown lentils", "lentils". */
+/** Longest term we search for. Retailers reject or ignore longer queries (Kroger caps at 8 words). */
+export const MAX_TERM_WORDS = 8;
+/** Searches per need, at most. Each one counts against the retailer's daily API quota. */
+export const MAX_SEARCHES_PER_NEED = 4;
+
+/**
+ * The term, then the term with leading words dropped: "dried brown lentils", "brown lentils", "lentils".
+ * Keeps the last MAX_TERM_WORDS words (the noun sits at the end) and at most MAX_SEARCHES_PER_NEED
+ * terms (the full one and the shortest endings), so one ingredient name can't turn into hundreds of retailer calls.
+ */
 export function fallbackTerms(term: string): string[] {
-  const words = term.split(' ');
-  return words.map((_, i) => words.slice(i).join(' '));
+  const words = term.split(' ').filter(Boolean).slice(-MAX_TERM_WORDS);
+  const all = words.map((_, i) => words.slice(i).join(' '));
+  // Long names keep the full term and the shortest endings, where the noun is.
+  return all.length > MAX_SEARCHES_PER_NEED ? [all[0]!, ...all.slice(-(MAX_SEARCHES_PER_NEED - 1))] : all;
 }
 
 export const OUT_OF_STOCK_REASON = 'out of stock at this store';

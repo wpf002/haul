@@ -14,4 +14,5 @@ const close = async () => {
 process.on('SIGINT', close);
 process.on('SIGTERM', close);
 
-await app.listen({ port: env.API_PORT, host: '0.0.0.0' });
+// '::' listens on IPv4 and IPv6, so web can reach the api over Railway's private network.
+await app.listen({ port: env.API_PORT, host: '::' });

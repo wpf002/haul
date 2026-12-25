@@ -39,6 +39,23 @@ const Env = z.object({
   ANTHROPIC_API_KEY: z.string().default(''),
   RERANK_MODEL: z.string().default('claude-haiku-5-5'),
   EXTRACT_MODEL: z.string().default('claude-haiku-5-5'),
+  /**
+   * Which proxy hops to trust for the client IP (rate-limit key), as proxy-addr names and CIDRs.
+   * The default trusts only private and Railway-internal hops, so the client can't pick its own IP
+   * by sending X-Forwarded-For. Used when NODE_ENV=production.
+   */
+  TRUST_PROXY: z
+    .string()
+    .default('loopback,uniquelocal,100.64.0.0/10')
+    .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean)),
+  /** Retailer catalog searches per day, shared by all users. Keeps anonymous traffic inside the API quotas. */
+  KROGER_DAILY_SEARCHES: z.coerce.number().int().positive().default(8000),
+  /** Each Walmart search is two API calls (/search, then /items for store prices). */
+  WALMART_DAILY_SEARCHES: z.coerce.number().int().positive().default(2000),
+  /** Store-finder lookups per day per retailer, shared by all users. */
+  STORE_LOOKUPS_DAILY: z.coerce.number().int().positive().default(1500),
+  /** Basket builds and comparisons per client IP per day. */
+  CLIENT_DAILY_BASKETS: z.coerce.number().int().positive().default(100),
   /** Offline catalog and a no-op cart, for running the app without retailer keys. */
   DEMO_MODE: z
     .enum(['true', 'false', '1', '0', ''])
