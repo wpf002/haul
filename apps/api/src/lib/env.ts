@@ -29,7 +29,8 @@ const Env = z.object({
   INSTACART_API_KEY: z.string().default(''),
   INSTACART_API_BASE: z.string().url().default('https://connect.dev.instacart.tools'),
   INSTACART_LINKBACK_URL: z.string().url().optional(),
-  WALMART_CONSUMER_ID: z.union([z.literal(''), z.string().uuid()]).default(''),
+  // guid, not uuid: zod 4's uuid() also checks RFC version bits, which a Walmart consumer ID needn't have.
+  WALMART_CONSUMER_ID: z.union([z.literal(''), z.guid()]).default(''),
   WALMART_KEY_VERSION: z.union([z.literal(''), z.coerce.number().int().positive()]).default(''),
   WALMART_PRIVATE_KEY: z
     .string()
@@ -56,6 +57,12 @@ const Env = z.object({
   STORE_LOOKUPS_DAILY: z.coerce.number().int().positive().default(1500),
   /** Basket builds and comparisons per client IP per day. */
   CLIENT_DAILY_BASKETS: z.coerce.number().int().positive().default(100),
+  /** LLM reranks per day, shared by all users. Past this, lines keep their rule-based order. */
+  LLM_DAILY_RERANKS: z.coerce.number().int().positive().default(3000),
+  /** LLM reads of pages with no recipe card, per day, shared by all users. */
+  LLM_DAILY_PAGE_READS: z.coerce.number().int().positive().default(300),
+  /** LLM page reads per client IP per day. */
+  CLIENT_DAILY_PAGE_READS: z.coerce.number().int().positive().default(20),
   /** Offline catalog and a no-op cart, for running the app without retailer keys. */
   DEMO_MODE: z
     .enum(['true', 'false', '1', '0', ''])

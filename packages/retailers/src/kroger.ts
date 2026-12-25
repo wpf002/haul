@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { RetailProduct, StockLevel } from '@haul/core';
 import { z } from 'zod';
-import { type CartAdapter, type CartLine, type CatalogAdapter, RetailerError, type SearchOptions } from './types';
+import { type CartAdapter, type CartLine, type CatalogAdapter, readRetailerJson, RetailerError, type SearchOptions } from './types';
 
 export interface KrogerConfig {
   clientId: string;
@@ -130,7 +130,7 @@ export class KrogerClient implements CatalogAdapter, CartAdapter {
       body,
     });
     if (!res.ok) throw new RetailerError('kroger', res.status, `token request failed`);
-    return TokenResponse.parse(await res.json());
+    return readRetailerJson('kroger', res, TokenResponse, 'token request');
   }
 
   async exchangeCode(code: string, codeVerifier: string): Promise<KrogerTokens> {
@@ -158,7 +158,7 @@ export class KrogerClient implements CatalogAdapter, CartAdapter {
     for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
     const res = await this.f(u, { headers: { authorization: `Bearer ${await this.appAccessToken()}`, accept: 'application/json' } });
     if (!res.ok) throw new RetailerError('kroger', res.status, `GET ${path} failed`);
-    return schema.parse(await res.json());
+    return readRetailerJson('kroger', res, schema, `GET ${path}`);
   }
 
   // ---------- Catalog ----------

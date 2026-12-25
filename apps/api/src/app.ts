@@ -5,15 +5,15 @@ import rateLimit from '@fastify/rate-limit';
 import { DEFAULT_PANTRY, ParsedIngredient, ParsedRecipe } from '@haul/core';
 import { ClaudeRecipeExtractor, fetchRecipe, parseRecipeText, recipeFromPage, type RecipeExtractor } from '@haul/recipe-parser';
 import { DEMO_CATALOG, DEMO_STORES } from '@haul/resolver/demo';
-import { AnthropicReranker, buildNeeds, compareBaskets, resolveBasket, unresolvedLine } from '@haul/resolver';
+import { AnthropicReranker, buildNeeds, compareBaskets, type Reranker, resolveBasket, unresolvedLine } from '@haul/resolver';
 import { type CatalogAdapter, createPkce, FixtureCatalog, InstacartClient, KrogerClient, RetailerError, WalmartCatalog, walmartCartUrl } from '@haul/retailers';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { BudgetSpentError, budgeted, DailyBudget } from './lib/budget';
 import { TokenBox } from './lib/crypto';
 import type { Env } from './lib/env';
-import { requireUser } from './lib/session';
-import { assertPublicUrl } from './lib/ssrf';
+import { currentUser, requireUser } from './lib/session';
+import { assertPublicUrl, publicOnlyFetch } from './lib/ssrf';
 import type { PantryRow, Store } from './lib/store';
 
 export interface AppDeps {
@@ -27,6 +27,10 @@ export interface AppDeps {
   catalog?: CatalogAdapter;
   /** Skip DNS in tests. */
   urlGuard?: (u: URL) => Promise<unknown>;
+  /** fetch() for user-supplied URLs. Defaults to one that can only connect to public addresses. */
+  pageFetch?: typeof fetch;
+  /** LLM reranker. Defaults to Anthropic when ANTHROPIC_API_KEY is set. */
+  reranker?: Reranker | null;
   /** LLM recipe reader for unstructured pages. null disables it. */
   extractor?: RecipeExtractor | null;
 }
@@ -38,8 +42,15 @@ const MAX_INGREDIENTS_PER_RECIPE = 100;
 const DEMO_TOKEN = 'demo';
 const INSTACART_HOME = 'https://www.instacart.com/';
 
+/** Only web links: a stored or rendered sourceUrl must never be javascript:, data: or file:. */
+const WebUrl = z
+  .string()
+  .max(2048)
+  .url()
+  .refine((v) => /^https?:$/.test(new URL(v).protocol), 'must be an http(s) URL');
+
 const ImportBody = z.union([
-  z.object({ url: z.string().url().max(2048) }),
+  z.object({ url: WebUrl }),
   z.object({ text: z.string().min(3).max(20_000) }),
 ]);
 
@@ -51,7 +62,7 @@ const clip = (max: number) => z.string().transform((v) => v.slice(0, max));
  */
 const RecipeInput = ParsedRecipe.extend({
   title: clip(200).nullable(),
-  sourceUrl: z.string().url().max(2048).nullable(),
+  sourceUrl: WebUrl.nullable(),
   ingredients: z
     .array(
       ParsedIngredient.extend({
@@ -91,7 +102,7 @@ const CompareBody = z
 const KrogerConfirmBody = z.object({
   modality: z.enum(['PICKUP', 'DELIVERY']).default('PICKUP'),
   lines: z
-    .array(z.object({ key: z.string(), upc: z.string().regex(/^\d{8,14}$/), packs: z.number().int().min(1).max(12) }))
+    .array(z.object({ key: z.string().max(120), upc: z.string().regex(/^\d{8,14}$/), packs: z.number().int().min(1).max(12) }))
     .min(1)
     .max(MAX_NEEDS),
 });
@@ -105,6 +116,15 @@ const PantryBody = z.object({
   krogerLocationId: KrogerLocationId.nullable(),
   modality: z.enum(['PICKUP', 'DELIVERY']),
 });
+
+/**
+ * Request log line. Drops the query string on the Kroger callback, which carries the
+ * one-time OAuth code and state.
+ */
+export function serializeRequest(req: { method: string; url: string; hostname?: string; ip?: string; socket?: { remotePort?: number } }) {
+  const url = req.url.startsWith('/auth/kroger/callback') ? req.url.split('?')[0]! : req.url;
+  return { method: req.method, url, hostname: req.hostname, remoteAddress: req.ip, remotePort: req.socket?.remotePort };
+}
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { env, store } = deps;
@@ -127,10 +147,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       : env.WALMART_CONSUMER_ID && env.WALMART_KEY_VERSION
         ? new WalmartCatalog({ consumerId: env.WALMART_CONSUMER_ID, keyVersion: env.WALMART_KEY_VERSION, privateKey: env.WALMART_PRIVATE_KEY })
         : null;
-  const reranker = env.ANTHROPIC_API_KEY ? new AnthropicReranker(env.ANTHROPIC_API_KEY, env.RERANK_MODEL) : null;
+  const llmReranker =
+    deps.reranker !== undefined ? deps.reranker : env.ANTHROPIC_API_KEY ? new AnthropicReranker(env.ANTHROPIC_API_KEY, env.RERANK_MODEL) : null;
   const extractor =
     deps.extractor !== undefined ? deps.extractor : env.ANTHROPIC_API_KEY ? new ClaudeRecipeExtractor(env.ANTHROPIC_API_KEY, env.EXTRACT_MODEL) : null;
   const urlGuard = deps.urlGuard ?? ((u: URL) => assertPublicUrl(u.toString()));
+  const pageFetch = deps.pageFetch ?? publicOnlyFetch;
 
   // Daily caps on calls that spend a retailer's API quota, shared by every (anonymous) user.
   const krogerCatalog = demo ? catalog : budgeted(catalog, new DailyBudget(env.KROGER_DAILY_SEARCHES));
@@ -139,8 +161,21 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const clientBaskets = new DailyBudget(env.CLIENT_DAILY_BASKETS);
   const BUSY = { error: 'Haul has hit its store lookup limit for today. Try again tomorrow.' };
 
+  // Daily caps on LLM spend. Anyone can call these routes without an account.
+  const rerankCalls = new DailyBudget(env.LLM_DAILY_RERANKS);
+  const pageReads = new DailyBudget(env.LLM_DAILY_PAGE_READS);
+  const clientPageReads = new DailyBudget(env.CLIENT_DAILY_PAGE_READS);
+  // Past the budget a line keeps its rule-based order, same as when the reranker fails.
+  const reranker: Reranker | null = llmReranker
+    ? { rerank: (need, candidates) => (rerankCalls.take() ? llmReranker.rerank(need, candidates) : Promise.resolve(null)) }
+    : null;
+
   const app = Fastify({
-    logger: { level: prod ? 'info' : 'debug', redact: ['req.headers.cookie', 'req.headers.authorization'] },
+    logger: {
+      level: prod ? 'info' : 'debug',
+      redact: ['req.headers.cookie', 'req.headers.authorization'],
+      serializers: { req: serializeRequest },
+    },
     bodyLimit: 256 * 1024,
     // Never `true`: that takes the leftmost X-Forwarded-For entry, which the client writes.
     trustProxy: prod ? env.TRUST_PROXY : false,
@@ -150,11 +185,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(cookie, { secret: env.SESSION_SECRET });
   await app.register(rateLimit, { max: 60, timeWindow: '1 minute' });
 
-  // CSRF: browsers send Origin on cross-site POST/PUT/DELETE. Reject anything not ours.
+  // CSRF: browsers send Origin on cross-site POST/PUT/DELETE, and Sec-Fetch-Site on every
+  // request. Reject writes that either header says came from another site.
   app.addHook('onRequest', async (req, reply) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
     const origin = req.headers.origin;
     if (origin && origin !== env.WEB_ORIGIN) return reply.code(403).send({ error: 'bad origin' });
+    const site = req.headers['sec-fetch-site'];
+    if (!origin && (site === 'cross-site' || site === 'same-site')) return reply.code(403).send({ error: 'bad origin' });
   });
 
   app.setErrorHandler((err, req, reply) => {
@@ -172,9 +210,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.code(status).send({ error: status >= 500 ? 'something went wrong' : (err as Error).message });
   });
 
+  // Only routes that save something create a user; the rest read the session if there is one.
   const user = (req: FastifyRequest, reply: FastifyReply) => requireUser(req, reply, store, prod);
-  const pantryOf = async (userId: string): Promise<PantryRow> =>
-    (await store.getPantry(userId)) ?? { ...DEFAULT_PANTRY, krogerLocationId: null, modality: 'PICKUP' };
+  const viewer = (req: FastifyRequest) => currentUser(req, store);
+  const pantryOf = async (userId: string | null): Promise<PantryRow> =>
+    (userId ? await store.getPantry(userId) : null) ?? { ...DEFAULT_PANTRY, krogerLocationId: null, modality: 'PICKUP' };
 
   async function krogerAccessToken(userId: string): Promise<string | null> {
     if (demo) return DEMO_TOKEN;
@@ -204,22 +244,28 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // What this server can do, so the web app only offers working paths.
   app.get('/config', async () => ({ demo, instacart: instacart !== null || demo, walmart: walmart !== null, readsAnyPage: extractor !== null }));
 
-  app.post('/recipes/import', async (req, reply) => {
-    await user(req, reply);
+  app.post('/recipes/import', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     const body = ImportBody.parse(req.body);
     if ('text' in body) return parseRecipeText(body.text);
     let result;
     try {
-      result = await fetchRecipe(body.url, { guard: urlGuard });
+      result = await fetchRecipe(body.url, { guard: urlGuard, fetch: pageFetch });
     } catch (e) {
-      return reply.code(422).send({ error: `Couldn't load that page: ${(e as Error).message}` });
+      // The reason (blocked host, status code, DNS error) stays in our logs, not the response.
+      req.log.info({ err: (e as Error).message }, 'recipe page fetch failed');
+      return reply.code(422).send({ error: "Couldn't load that page. Check the link, or paste the ingredient list instead." });
     }
     // Structured data first, then an "Ingredients" heading in the page text, then the LLM.
-    const recipe =
-      recipeFromPage(result.html, body.url, result.recipe) ??
-      (extractor ? await extractor.extract(result.html, body.url) : null);
-    if (!recipe) return reply.code(422).send({ error: 'No recipe found on that page. Paste the ingredient list instead.' });
-    return recipe;
+    const found = recipeFromPage(result.html, body.url, result.recipe);
+    if (found) return found;
+    if (extractor) {
+      if (!clientPageReads.take(req.ip) || !pageReads.take()) {
+        return reply.code(429).send({ error: "Haul can't read more pages without a recipe card today. Paste the ingredient list instead." });
+      }
+      const recipe = await extractor.extract(result.html, body.url);
+      if (recipe) return recipe;
+    }
+    return reply.code(422).send({ error: 'No recipe found on that page. Paste the ingredient list instead.' });
   });
 
   app.post('/baskets', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
@@ -252,7 +298,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // Same needs, priced at a Kroger and a Walmart store. Read-only: nothing goes in a cart.
   app.post('/compare', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
-    const userId = await user(req, reply);
+    const userId = await viewer(req);
     if (!walmart) return reply.code(503).send({ error: 'Walmart is not configured' });
     const body = CompareBody.parse(req.body);
     if (!clientBaskets.take(req.ip)) return reply.code(429).send({ error: "You've built a lot of lists today. Try again tomorrow." });
@@ -275,11 +321,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.post('/baskets/:id/kroger', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
-    const userId = await user(req, reply);
+    const userId = await viewer(req);
     const { id } = z.object({ id: z.string().max(64) }).parse(req.params);
     const body = KrogerConfirmBody.parse(req.body);
-    const draft = await store.getDraft(id, userId);
-    if (!draft || draft.retailer !== 'kroger') return reply.code(404).send({ error: 'That list expired. Build it again.' });
+    const draft = userId ? await store.getDraft(id, userId) : null;
+    if (!draft || !userId || draft.retailer !== 'kroger') return reply.code(404).send({ error: 'That list expired. Build it again.' });
 
     // Consent check: only UPCs we actually showed for that line can go in the cart.
     const shown = new Map(draft.lines.map((l) => [l.need.key, new Set([l.pick, ...l.alternates].filter(Boolean).map((p) => p!.upc))]));
@@ -297,12 +343,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.post('/baskets/:id/instacart', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
-    const userId = await user(req, reply);
+    const userId = await viewer(req);
     if (!instacart && !demo) return reply.code(503).send({ error: 'Instacart is not configured' });
     const { id } = z.object({ id: z.string().max(64) }).parse(req.params);
-    const { keys } = z.object({ keys: z.array(z.string()).min(1).max(MAX_NEEDS) }).parse(req.body);
-    const draft = await store.getDraft(id, userId);
-    if (!draft) return reply.code(404).send({ error: 'That list expired. Build it again.' });
+    const { keys } = z.object({ keys: z.array(z.string().max(120)).min(1).max(MAX_NEEDS) }).parse(req.body);
+    const draft = userId ? await store.getDraft(id, userId) : null;
+    if (!draft || !userId) return reply.code(404).send({ error: 'That list expired. Build it again.' });
     const wanted = new Set(keys);
     const needs = draft.lines.map((l) => l.need).filter((n) => wanted.has(n.key));
     if (needs.length === 0) return reply.code(400).send({ error: 'Nothing selected' });
@@ -325,11 +371,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.get('/auth/kroger/callback', async (req, reply) => {
-    const userId = await user(req, reply);
-    const q = z.object({ code: z.string().max(2048).optional(), state: z.string().max(128), error: z.string().optional() }).parse(req.query);
+    const userId = await viewer(req);
+    const q = z.object({ code: z.string().max(2048).optional(), state: z.string().max(128), error: z.string().max(200).optional() }).parse(req.query);
     const saved = await store.takeOAuthState(q.state);
     // State must exist, be fresh, and belong to this browser's user.
-    if (!saved || saved.userId !== userId || saved.expiresAt < new Date()) return reply.code(400).send({ error: 'Login expired. Try again.' });
+    if (!userId || !saved || saved.userId !== userId || saved.expiresAt < new Date()) return reply.code(400).send({ error: 'Login expired. Try again.' });
     if (q.error || !q.code) return reply.redirect(`${env.WEB_ORIGIN}${saved.returnTo ?? '/'}?kroger=denied`);
     const t = await kroger.exchangeCode(q.code, box.open(saved.verifierEnc, q.state));
     const aad = `${userId}:kroger`;
@@ -341,19 +387,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.redirect(`${env.WEB_ORIGIN}${saved.returnTo ?? '/'}?kroger=connected`);
   });
 
-  app.get('/auth/kroger/status', async (req, reply) => {
-    const userId = await user(req, reply);
-    return { connected: demo || (await store.getLink(userId, 'kroger')) !== null };
+  app.get('/auth/kroger/status', async (req) => {
+    const userId = await viewer(req);
+    return { connected: demo || (userId !== null && (await store.getLink(userId, 'kroger')) !== null) };
   });
 
-  app.delete('/auth/kroger', async (req, reply) => {
-    const userId = await user(req, reply);
-    await store.deleteLink(userId, 'kroger');
+  app.delete('/auth/kroger', async (req) => {
+    const userId = await viewer(req);
+    if (userId) await store.deleteLink(userId, 'kroger');
     return { connected: false };
   });
 
   app.get('/kroger/locations', async (req, reply) => {
-    await user(req, reply);
     const { zip } = z.object({ zip: z.string().regex(/^\d{5}$/) }).parse(req.query);
     if (demo) return DEMO_STORES;
     if (!storeLookups.take('kroger')) return reply.code(503).send(BUSY);
@@ -361,7 +406,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.get('/walmart/stores', async (req, reply) => {
-    await user(req, reply);
     if (!walmart) return reply.code(503).send({ error: 'Walmart is not configured' });
     const { zip } = z.object({ zip: z.string().regex(/^\d{5}$/) }).parse(req.query);
     if (!storeLookups.take('walmart')) return reply.code(503).send(BUSY);
@@ -370,7 +414,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // ---------- pantry ----------
 
-  app.get('/pantry', async (req, reply) => pantryOf(await user(req, reply)));
+  app.get('/pantry', async (req) => pantryOf(await viewer(req)));
   app.put('/pantry', async (req, reply) => {
     const userId = await user(req, reply);
     const body = PantryBody.parse(req.body);

@@ -1,3 +1,4 @@
+import { BlockList, isIP } from 'node:net';
 import type { ParsedRecipe } from '@haul/core';
 import { parse as parseHtml } from 'node-html-parser';
 import { extractFromPageText } from './fallback';
@@ -105,7 +106,13 @@ export function extractRecipeFromHtml(html: string, sourceUrl: string | null = n
  */
 export async function fetchRecipe(
   url: string,
-  opts: { timeoutMs?: number; maxBytes?: number; guard?: (u: URL) => Promise<unknown> } = {},
+  opts: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    guard?: (u: URL) => Promise<unknown>;
+    /** Servers should pass a fetch that refuses private addresses at connect time. */
+    fetch?: typeof fetch;
+  } = {},
 ): Promise<{ recipe: ParsedRecipe | null; html: string }> {
   const check = async (u: URL) => {
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('Only http(s) URLs are allowed');
@@ -119,7 +126,7 @@ export async function fetchRecipe(
     let res: Response | null = null;
     for (let hop = 0; hop < 5; hop++) {
       await check(current);
-      res = await fetch(current, {
+      res = await (opts.fetch ?? fetch)(current, {
         signal: ctrl.signal,
         redirect: 'manual',
         headers: { 'user-agent': 'HaulBot/0.1 (+recipe import)', accept: 'text/html' },
@@ -159,16 +166,60 @@ export function recipeFromPage(html: string, sourceUrl: string | null, structure
   return (structured?.ingredients.length ? structured : null) ?? extractFromPageText(html, sourceUrl);
 }
 
+const BLOCKED_V4: [string, number][] = [
+  ['0.0.0.0', 8], // "this network"; 0.0.0.0 reaches the local host on Linux
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10], // CGNAT, Railway's private network
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16], // link-local, cloud metadata
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved, broadcast
+];
+const BLOCKED_V6: [string, number][] = [
+  ['::', 96], // unspecified, loopback and IPv4-compatible
+  ['::ffff:0:0', 96], // IPv4-mapped: [::ffff:7f00:1] is 127.0.0.1
+  ['64:ff9b::', 96], // NAT64 well-known prefix
+  ['64:ff9b:1::', 48], // NAT64 local-use
+  ['100::', 64], // discard
+  ['2001::', 32], // Teredo, embeds an IPv4 address
+  ['2001:db8::', 32], // documentation
+  ['2002::', 16], // 6to4, embeds an IPv4 address
+  ['fc00::', 7], // unique local
+  ['fe80::', 10], // link-local
+  ['fec0::', 10], // old site-local
+  ['ff00::', 8], // multicast
+];
+// Two lists: Node's BlockList also matches IPv4 addresses against an IPv4-mapped IPv6 rule,
+// so a single list holding ::ffff:0:0/96 would block every IPv4 address.
+const blockedV4 = new BlockList();
+for (const [a, p] of BLOCKED_V4) blockedV4.addSubnet(a, p, 'ipv4');
+const blockedV6 = new BlockList();
+for (const [a, p] of BLOCKED_V6) blockedV6.addSubnet(a, p, 'ipv6');
+
+/** True for an IP address a server-side fetch must never reach. Anything that isn't an IP counts as blocked. */
+export function isBlockedAddress(address: string): boolean {
+  const ip = address.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  const family = isIP(ip);
+  if (family === 4) return blockedV4.check(ip, 'ipv4');
+  if (family === 6) return blockedV6.check(ip, 'ipv6');
+  return true;
+}
+
 /**
- * Hostname-level block list. Production should also resolve DNS and check the IP
+ * Hostname-level block list. IP literals are checked by range, so IPv6 spellings of private
+ * IPv4 addresses ([::ffff:127.0.0.1], [::]) are caught. Names still need a DNS-level check
  * (see apps/api/src/lib/ssrf.ts) since a public name can point at a private address.
  */
 export function isPrivateHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.internal') || h.endsWith('.local')) return true;
-  if (/^(?:127\.|10\.|0\.|169\.254\.|192\.168\.)/.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
-  if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80')) return true;
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (isIP(h.replace(/%.*$/, ''))) return isBlockedAddress(h);
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.internal') || h.endsWith('.local')) return true;
   return false;
 }
